@@ -181,3 +181,34 @@ test('личные сообщения: ответ на сообщение и р�
     assert.equal((await call(a.sock, 'dm-react', 'x')).code, 'BAD_PAYLOAD');
     await env.store.close();
 });
+
+test('запрос дат: сообщение хранит {объявление, вариант, даты}; неверное молча отбрасывается, сообщение всё равно уходит', async () => {
+    const env = await setup();
+    const a = await env.user('Аня'), b = await env.user('Борис');
+    const ad = 'l_0123456789abcdef';
+    const c = await call(a.sock, 'dm-open', { ownerName: 'Борис', adId: ad, adTitle: 'Домик' });
+    const convId = c.conv.id;
+    let r = await call(a.sock, 'dm-send', { convId, text: 'Свободно?', booking: { adId: ad, unit: 'u2', from: '2026-12-05', to: '2026-12-10' } });
+    assert.equal(r.ok, true);
+    let h = await call(b.sock, 'dm-history', { convId });
+    assert.deepEqual(h.messages[0].booking, { adId: ad, unit: 'u2', from: '2026-12-05', to: '2026-12-10' });
+    // чужое объявление, обратный порядок дат, слишком длинный срок, кривой вариант, мусор
+    for (const bad of [
+        { adId: 'l_ffffffffffffffff', from: '2026-12-05', to: '2026-12-10' },
+        { adId: ad, from: '2026-12-10', to: '2026-12-05' },
+        { adId: ad, from: '2026-01-01', to: '2026-12-31' },
+        { adId: ad, unit: '../x', from: '2026-12-05', to: '2026-12-10' },
+        { adId: ad, from: 'вчера', to: 'завтра' },
+        'строка'
+    ]) {
+        r = await call(a.sock, 'dm-send', { convId, text: 'ещё ' + Math.random(), booking: bad });
+        assert.equal(r.ok, true, 'сообщение уходит и с плохим booking');
+    }
+    h = await call(b.sock, 'dm-history', { convId });
+    assert.equal(h.messages.length, 7);
+    assert.equal(h.messages.slice(1).every(m => !m.booking), true);
+    // без варианта (основная карточка)
+    r = await call(a.sock, 'dm-send', { convId, text: 'про основной', booking: { adId: ad, from: '2026-12-05', to: '2026-12-05' } });
+    h = await call(b.sock, 'dm-history', { convId });
+    assert.deepEqual(h.messages[h.messages.length - 1].booking, { adId: ad, from: '2026-12-05', to: '2026-12-05' });
+});

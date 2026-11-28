@@ -14,6 +14,20 @@ const { nameKey } = require('./accounts');
 const CONV_CAP = 500;
 const BLOCK_CAP = 200, REPORT_CAP = 500, REPORT_REASONS = ['spam', 'scam', 'abuse', 'other'];
 const DAY = 86400000;
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Запрос дат к объявлению: {adId, unit?, from, to}. Нужен, чтобы у хозяина под сообщением была кнопка «Проверить даты».
+// Лишнее и неверное молча отбрасываем (сообщение всё равно уходит, просто без кнопки).
+function cleanBooking(raw, convAdId) {
+    if (!raw || typeof raw !== 'object') return null;
+    const { adId, unit, from, to } = raw;
+    if (typeof adId !== 'string' || adId !== convAdId || !/^l_[a-f0-9]{16}$/.test(adId)) return null;
+    if (typeof from !== 'string' || typeof to !== 'string' || !ISO_DAY_RE.test(from) || !ISO_DAY_RE.test(to) || from > to) return null;
+    const span = (Date.parse(to + 'T12:00:00Z') - Date.parse(from + 'T12:00:00Z')) / DAY;
+    if (!(span >= 0 && span <= 180)) return null;
+    if (unit !== undefined && unit !== null && unit !== '' && !(typeof unit === 'string' && /^u\d{1,2}$/.test(unit))) return null;
+    return { adId, ...(unit ? { unit } : {}), from, to };
+}
 
 class DmStore {
     constructor({ dataDir, accounts, limits, media = null, now = Date.now, logger = console, fsImpl }) {
@@ -84,7 +98,7 @@ class DmStore {
 
     _view(c, m, viewerId = null) {
         const u = this.accounts.byId(m.from);
-        return { id: m.id, convId: c.id, from: { id: m.from, name: u ? u.name : 'Гость' }, text: m.text, time: m.time, ...(m.reply ? { reply: m.reply } : {}), ...this._reacts(m, viewerId), ...(m.video ? { video: m.video } : {}), ...(m.voice ? { voice: m.voice } : {}), ...(m.photo ? { photo: m.photo } : {}) };
+        return { id: m.id, convId: c.id, from: { id: m.from, name: u ? u.name : 'Гость' }, text: m.text, time: m.time, ...(m.reply ? { reply: m.reply } : {}), ...this._reacts(m, viewerId), ...(m.video ? { video: m.video } : {}), ...(m.voice ? { voice: m.voice } : {}), ...(m.photo ? { photo: m.photo } : {}), ...(m.booking ? { booking: m.booking } : {}) };
     }
 
     // Найти или создать диалог гостя с владельцем объявления
@@ -231,7 +245,7 @@ class DmStore {
     }
 
     // Возвращает { ok, message, recipients: [id аккаунтов] }
-    async send(user, convId, rawText, clientId = null, rawVideo = null, rawVoice = null, rawPhoto = null, replyTo = null) {
+    async send(user, convId, rawText, clientId = null, rawVideo = null, rawVoice = null, rawPhoto = null, replyTo = null, rawBooking = null) {
         const c = this._get(user, convId);
         if (!c) return fail('NO_CONVERSATION');
         if ((rawVideo ? 1 : 0) + (rawVoice ? 1 : 0) + (rawPhoto ? 1 : 0) > 1) return fail('BAD_PAYLOAD');
@@ -266,6 +280,8 @@ class DmStore {
         if (rk && this.recent.has(rk)) return { ok: true, message: this.recent.get(rk), recipients, duplicate: true };
 
         const m = { id: 'dmm_' + this.now() + '_' + crypto.randomBytes(5).toString('hex'), from: user.id, text: t.value, time: this.now(), ...(video ? { video } : {}), ...(voice ? { voice } : {}), ...(photo ? { photo } : {}) };
+        const booking = cleanBooking(rawBooking, c.adId);
+        if (booking) m.booking = booking;
         if (typeof replyTo === 'string' && /^dmm_[\w-]{1,60}$/.test(replyTo)) {
             const src = c.messages.find(x => x.id === replyTo);
             if (src) {
