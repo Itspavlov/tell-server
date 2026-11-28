@@ -33,6 +33,24 @@ function createTelegram({ token = '', chatId = '', secret = '', fetchImpl = (typ
             return await r.json();
         } catch (e) { logger.warn?.(`telegram sendPhoto: ${e && e.message}`); return null; }
     }
+    // Альбом из 2–10 фото одним сообщением; подпись — у первого фото
+    async function callAlbum(chat, dataUrls, caption) {
+        if (!on) return null;
+        try {
+            const files = [];
+            for (const u of dataUrls) {
+                const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+\/=]+)$/.exec(String(u || ''));
+                if (m) files.push({ type: m[1], buf: Buffer.from(m[2], 'base64') });
+            }
+            if (files.length < 2 || typeof FormData === 'undefined' || typeof Blob === 'undefined') return null;
+            const fd = new FormData();
+            fd.append('chat_id', String(chat));
+            fd.append('media', JSON.stringify(files.slice(0, 10).map((f, i) => ({ type: 'photo', media: 'attach://p' + i, ...(i === 0 ? { caption, parse_mode: 'HTML' } : {}) }))));
+            files.slice(0, 10).forEach((f, i) => fd.append('p' + i, new Blob([f.buf], { type: f.type }), 'p' + i + '.jpg'));
+            const r = await fetchImpl(`${base}/bot${token}/sendMediaGroup`, { method: 'POST', body: fd });
+            return await r.json();
+        } catch (e) { logger.warn?.(`telegram sendMediaGroup: ${e && e.message}`); return null; }
+    }
     return {
         enabled: () => on,
         chatId: () => String(chatId),
@@ -69,19 +87,43 @@ function createTelegram({ token = '', chatId = '', secret = '', fetchImpl = (typ
             if (link) rows.unshift([{ text: '🔗 Открыть на сайте', url: link }]);
             return call('sendMessage', { chat_id: chatId, text: this.reportText(rep, count, link), parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: rows } });
         },
+        // Остальные варианты жилья (номера, домики): каждый приходит отдельно, с фото, ценой и описанием
+        variantText(v, n, link) {
+            const line = [v.price ? 'Цена: ' + esc(v.price) : '', v.guests ? 'до ' + esc(v.guests) + ' гост.' : '', v.rooms ? esc(v.rooms) : ''].filter(Boolean).join(' · ');
+            return `🏠 <b>Вариант ${n}: «${esc(v.name)}»</b>\n${line ? line + '\n' : ''}${v.description ? esc(String(v.description).slice(0, 400)) + '\n' : ''}`
+                + `${v.amenities && v.amenities.length ? 'Удобства: ' + esc(v.amenities.join(', ')) + '\n' : ''}${v.busyCount ? 'Занято дат: ' + v.busyCount + '\n' : ''}`
+                + (link ? `\n<a href="${esc(link)}">Смотреть на сайте</a>` : '');
+        },
+        async notifyVariants(h) {
+            if (!on || !h.variants || !h.variants.length) return;
+            const link = this.linkFor({ kind: 'listing', targetId: h.id });
+            for (let i = 0; i < h.variants.length; i++) {
+                const v = h.variants[i], text = this.variantText(v, i + 2, link).slice(0, 1000);
+                const photos = (v.photos || []).filter(Boolean);
+                let r = null;
+                if (photos.length >= 2) r = await callAlbum(chatId, photos, text);
+                else if (photos.length === 1) r = await callPhoto({ chat_id: String(chatId), caption: text, parse_mode: 'HTML' }, photos[0]);
+                if (!(r && r.ok)) await call('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true });
+            }
+        },
         // Первая карточка нового автора: модератору приходит текст (и фото) с кнопками «Одобрить / Удалить / Бан»
         async notifyHold(h) {
             if (!on) return null;
+            if (h.kind !== 'listing' && h.variants) h = { ...h, variants: [] };      // варианты есть только у жилья
             const secName = { work: 'Работа', trips: 'Поездки' }[h.section] || '';
             const kindWord = h.kind === 'service' ? 'услуга (Развлечения)' : h.kind === 'request' ? (h.offer ? 'объявление' : 'запрос') + ' (' + secName + ')' : 'объявление (Жильё)';
-            const text = `🆕 <b>Новая публикация на проверке: ${esc(kindWord)}</b>\n«${esc(h.title)}»${h.price ? '\nЦена: ' + esc(h.price) : ''}\n${h.text ? esc(String(h.text).slice(0, 350)) + '\n' : ''}Автор: ${esc(h.ownerName)}\nПока вы не одобрите, её никто, кроме автора, не видит.`;
+            const text = `🆕 <b>Новая публикация на проверке: ${esc(kindWord)}</b>\n«${esc(h.title)}»${h.price ? '\nЦена: ' + esc(h.price) : ''}\n${h.text ? esc(String(h.text).slice(0, 350)) + '\n' : ''}${h.variants && h.variants.length ? 'Вариантов: ' + (h.variants.length + 1) + ' (остальные пришлю следом)\n' : ''}Автор: ${esc(h.ownerName)}\nПока вы не одобрите, её никто, кроме автора, не видит.`;
             const k = h.kind === 'service' ? 's' : h.kind === 'request' ? 'r' : 'l';
             const reply_markup = { inline_keyboard: [[{ text: '✅ Одобрить', callback_data: `hok:${k}:${h.id}` }, { text: '🗑 Удалить', callback_data: `hno:${k}:${h.id}` }], [{ text: '⛔ Удалить и забанить', callback_data: `hban:${k}:${h.id}` }]] };
+            if (h.kind === 'listing') { const link = this.linkFor({ kind: 'listing', targetId: h.id }); if (link) reply_markup.inline_keyboard.unshift([{ text: '🔗 Смотреть на сайте', url: link }]); }
+            const sendVariants = async () => { try { await this.notifyVariants(h); } catch (e) { logger.warn?.(`telegram variants: ${e && e.message}`); } };
             if (h.photo) {
                 const r = await callPhoto({ chat_id: String(chatId), caption: text.slice(0, 1000), parse_mode: 'HTML', reply_markup }, h.photo);
-                if (r && r.ok) return r;
+                if (r && r.ok) { await sendVariants(); return r; }
             }
-            return call('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', reply_markup });
+            const sent = await call('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', reply_markup });
+            await sendVariants();
+            return sent;
         },
         answer(id, text) { return call('answerCallbackQuery', { callback_query_id: id, text: String(text || '').slice(0, 190) }); },
         finish(msg, note) {

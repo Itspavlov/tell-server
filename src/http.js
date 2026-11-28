@@ -1107,9 +1107,13 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             if (!reports || !telegram || !telegram.enabled()) return false;
             if (accounts && accounts.verifiedOf && accounts.verifiedOf(user.id, kind === 'service' ? 'services' : kind === 'request' ? info.section : 'housing')) return false;
             if (!(await reports.hold(kind, id, user.id))) return false;
-            let photo = '';
-            if (kind === 'listing' && listings) { const raw = listings.rawById(id); photo = (raw && raw.ad && (raw.ad.thumb || (raw.ad.photos || [])[0])) || ''; }
-            telegram.notifyHold({ kind, id, title: info.title, price: info.price, text: info.text, ownerName: user.name, photo, section: info.section, offer: info.offer }).catch(() => {});
+            let photo = '', variants = [];
+            if (kind === 'listing' && listings) {
+                const raw = listings.rawById(id); photo = (raw && raw.ad && (raw.ad.thumb || (raw.ad.photos || [])[0])) || '';
+                // остальные варианты (номера, домики) модератор тоже должен увидеть: с фото, ценой и описанием
+                variants = ((raw && raw.ad && raw.ad.units) || []).map(u => ({ name: u.name, price: u.price, guests: u.guests, rooms: u.rooms, description: u.description, amenities: u.amenities, photos: u.photos, busyCount: (u.busy || []).length }));
+            }
+            telegram.notifyHold({ kind, id, title: info.title, price: info.price, text: info.text, ownerName: user.name, photo, variants, section: info.section, offer: info.offer }).catch(() => {});
             return true;
         } catch (e) { logger.warn?.(`holdForReview: ${e && e.message}`); return false; }
     }
