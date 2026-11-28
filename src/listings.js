@@ -18,6 +18,9 @@ function dayKey(ts, tz) {
     catch (e) { return new Date(ts).toISOString().slice(0, 10); }
 }
 
+// «Зима» для автопродления: с 1 октября по 30 апреля (по времени сервиса)
+function inWinter(ts, tz) { const m = Number(dayKey(ts, tz).slice(5, 7)); return m >= 10 || m <= 4; }
+
 const CATEGORIES = ['apartment', 'house', 'hotel', 'room', 'guest'];
 const MAX_PER_USER = 20;
 const MAX_PHOTOS = 6;
@@ -181,6 +184,13 @@ class ListingStore {
     _ttl() { return (this.limits.listingTtlDays || 7) * DAY; }
     _bumpWait() { return (this.limits.listingBumpHours || 24) * HOUR; }
     _archiveTtl() { return (this.limits.listingArchiveDays || 90) * DAY; }
+    _askEvery() { return (this.limits.winterAskDays || 30) * DAY; }      // как часто спрашиваем «цены и даты актуальны?»
+    _askRemind() { return (this.limits.winterRemindDays || 2) * DAY; }   // напоминание, если не ответили
+    _askHide() { return (this.limits.winterHideDays || 3) * DAY; }       // без ответа столько — объявление скрывается
+    // Любое действие хозяина с ценами/датами — это ответ «актуально»
+    _confirm(l, t) { l.confirmedAt = t; delete l.askAt; delete l.askRemind; delete l.hiddenAt; }
+    _snapC(l) { return { confirmedAt: l.confirmedAt, askAt: l.askAt, askRemind: l.askRemind, hiddenAt: l.hiddenAt }; }
+    _restoreC(l, p) { for (const k of Object.keys(p)) { if (p[k] === undefined) delete l[k]; else l[k] = p[k]; } }
     _pubAt(l) { return l.publishedAt || l.created; }
     _expires(l) { return this._pubAt(l) + this._ttl(); }
     // active — в ленте, archived — «Снято»: лежит только у хозяина, пока не пройдёт срок хранения
@@ -241,6 +251,7 @@ class ListingStore {
             status: this.statusOf(l), publishedAt: this._pubAt(l), expires: this._expires(l),
             ...(this._isActive(l) ? {} : { purgeAt: this._purgeAt(l) }),
             bumpAt: l.bumpedAt ? l.bumpedAt + this._bumpWait() : 0,
+            autoWinter: !!l.autoWinter, winterAsk: l.askAt ? l.askAt + this._askHide() : 0, hiddenAt: l.hiddenAt || 0,
             type: a.type, category: a.category || 'apartment', title: a.title, priceNum: a.priceNum, price: a.price,
             location: a.location, description: a.description,
             image: cover || (full && a.photos[0]) || '',
@@ -385,6 +396,15 @@ class ListingStore {
             l.editedAt = t;      // правка не поднимает карточку в ленте и не продлевает срок: для этого есть «Поднять» и «Опубликовать снова»
         }
         l.ad = c.value.ad; l.owner = c.value.owner; l.ownerName = user.name;
+        // автопродление на зиму: включить можно только с 1 октября по 30 апреля, выключить — всегда
+        const awWant = payload && (typeof payload.autoWinter === 'boolean' ? payload.autoWinter : (payload.ad && typeof payload.ad.autoWinter === 'boolean' ? payload.ad.autoWinter : undefined));
+        if (typeof awWant === 'boolean') {
+            const on = awWant && inWinter(t, this.limits.serviceTz);
+            if (on && !l.autoWinter) l.winterSince = t;
+            if (on) l.autoWinter = true; else delete l.autoWinter;
+            if (!on) { delete l.askAt; delete l.askRemind; }
+        }
+        this._confirm(l, t);
         const oldBytes = this.bytes;
         this.bytes += added;
         try { await this.file.save(this.data); }
@@ -430,8 +450,10 @@ class ListingStore {
         else a.busy = dates;
         deriveCard(a);
         l.editedAt = this.now();
+        const snapC = this._snapC(l); this._confirm(l, l.editedAt);
         try { await this.file.save(this.data); }
         catch (e) {
+            this._restoreC(l, snapC);
             a.busy = prev.busy; a.price = prev.price; a.priceNum = prev.priceNum; a.form = prev.form;
             if (prev.main) a.main = prev.main; if (prev.units) a.units = prev.units;
             if (prev.editedAt === undefined) delete l.editedAt; else l.editedAt = prev.editedAt;
@@ -453,14 +475,45 @@ class ListingStore {
             if (gap < wait) return fail('BUMP_WAIT', { message: 'Опубликовать снова можно раз в 24 часа', wait: Math.ceil((wait - gap) / 1000) });
         }
         const prev = { publishedAt: l.publishedAt, updated: l.updated, bumpedAt: l.bumpedAt, notified: l.notified };
+        const snapC = this._snapC(l);
         l.publishedAt = t; l.updated = t; l.bumpedAt = t; delete l.notified;          // и «Поднять» после этого тоже через 24 часа
+        this._confirm(l, t);
         try { await this.file.save(this.data); }
         catch (e) {
+            this._restoreC(l, snapC);
             l.publishedAt = prev.publishedAt; l.updated = prev.updated;
             if (prev.bumpedAt === undefined) delete l.bumpedAt; else l.bumpedAt = prev.bumpedAt;
             if (prev.notified !== undefined) l.notified = prev.notified;
             return fail('STORE_UNAVAILABLE');
         }
+        return { ok: true, listing: this._compose(l, false) };
+    }
+
+    // «Да, актуально»: хозяин подтвердил цены и даты — запрос закрыт, следующий через 30 дней. Только для объявления в ленте.
+    async confirm(user, id) {
+        const l = typeof id === 'string' ? this.data.listings[id] : null;
+        if (!l) return fail('LISTING_NOT_FOUND');
+        if (l.ownerId !== user.id) return fail('NOT_OWNER');
+        if (!this._isActive(l)) return fail('LISTING_ARCHIVED');
+        const snapC = this._snapC(l);
+        this._confirm(l, this.now());
+        try { await this.file.save(this.data); }
+        catch (e) { this._restoreC(l, snapC); return fail('STORE_UNAVAILABLE'); }
+        return { ok: true, listing: this._compose(l, false) };
+    }
+
+    // Включить/выключить автопродление не открывая правку карточки. Включить можно с 1 октября по 30 апреля.
+    async setAutoWinter(user, id, on) {
+        const l = typeof id === 'string' ? this.data.listings[id] : null;
+        if (!l) return fail('LISTING_NOT_FOUND');
+        if (l.ownerId !== user.id) return fail('NOT_OWNER');
+        const t = this.now();
+        if (on && !inWinter(t, this.limits.serviceTz)) return fail('NOT_WINTER', { message: 'Автопродление включается с 1 октября по 30 апреля. Летом объявление обновляется вручную' });
+        const prevA = { autoWinter: l.autoWinter, winterSince: l.winterSince }, snapC = this._snapC(l);
+        if (on) { if (!l.autoWinter) l.winterSince = t; l.autoWinter = true; this._confirm(l, t); }
+        else { delete l.autoWinter; delete l.askAt; delete l.askRemind; }
+        try { await this.file.save(this.data); }
+        catch (e) { this._restoreC(l, snapC); this._restoreC(l, prevA); return fail('STORE_UNAVAILABLE'); }
         return { ok: true, listing: this._compose(l, false) };
     }
 
@@ -474,7 +527,8 @@ class ListingStore {
         let skipped = 0, step = 0;
         for (const l of mine.sort((a, b) => (a.created || 0) - (b.created || 0))) {
             if (this._isActive(l) && t - Math.max(this._pubAt(l), l.bumpedAt || 0) < wait) { skipped++; continue; }
-            prev.set(l.id, { publishedAt: l.publishedAt, updated: l.updated, bumpedAt: l.bumpedAt, notified: l.notified });
+            prev.set(l.id, { publishedAt: l.publishedAt, updated: l.updated, bumpedAt: l.bumpedAt, notified: l.notified, c: this._snapC(l) });
+            this._confirm(l, t);
             l.publishedAt = t; l.updated = t + step++; l.bumpedAt = t; delete l.notified;     // порядок в ленте сохраняется
             ids.push(l.id);
         }
@@ -483,7 +537,7 @@ class ListingStore {
         catch (e) {
             for (const [id, p] of prev) {
                 const l = this.data.listings[id];
-                l.publishedAt = p.publishedAt; l.updated = p.updated;
+                l.publishedAt = p.publishedAt; l.updated = p.updated; this._restoreC(l, p.c);
                 if (p.bumpedAt === undefined) delete l.bumpedAt; else l.bumpedAt = p.bumpedAt;
                 if (p.notified !== undefined) l.notified = p.notified;
             }
@@ -498,7 +552,7 @@ class ListingStore {
     // Каждое уведомление уходит один раз за круг публикации (флаги в l.notified привязаны к дате публикации).
     async sweep() {
         const t = this.now();
-        const out = { warn: [], expired: [], bottom: [], purgeWarn: [], purged: [] };
+        const out = { warn: [], expired: [], bottom: [], purgeWarn: [], purged: [], ask: [], askRemind: [], hidden: [] };
         const warnBefore = (this.limits.listingWarnHours || 24) * HOUR;
         const purgeWarnBefore = (this.limits.listingPurgeWarnDays || 7) * DAY;
         const rankLimit = this.limits.feedBottomRank || 30;
@@ -511,6 +565,23 @@ class ListingStore {
             n[k] = this._pubAt(l); dirty = true; return true;
         };
         const all = Object.values(this.data.listings);
+        // автопродление на зиму (1 октября — 30 апреля): сами продлеваем, раз в месяц спрашиваем «актуально?», без ответа 3 дня — скрываем
+        const winter = inWinter(t, this.limits.serviceTz);
+        for (const l of all) {
+            if (!l.autoWinter || !this._isActive(l)) continue;
+            if (!winter) { if (l.askAt) { delete l.askAt; delete l.askRemind; dirty = true; } continue; }
+            if (l.askAt) {
+                if (t - l.askAt >= this._askHide()) {
+                    l.publishedAt = t - this._ttl(); l.hiddenAt = t;      // срок вышел сейчас: объявление уходит в «Снято»
+                    delete l.askAt; delete l.askRemind; flag(l, 'expired'); dirty = true;
+                    out.hidden.push(item(l)); continue;
+                }
+                if (t - l.askAt >= this._askRemind() && l.askRemind !== l.askAt) { l.askRemind = l.askAt; dirty = true; out.askRemind.push({ ...item(l), deadline: l.askAt + this._askHide() }); }
+            } else if (t - (l.confirmedAt || l.winterSince || l.created) >= this._askEvery()) {
+                l.askAt = t; dirty = true; out.ask.push({ ...item(l), deadline: t + this._askHide() });
+            }
+            if (t >= this._expires(l) - warnBefore) { l.publishedAt = t; dirty = true; }     // продлеваем ещё на срок публикации; место в ленте не меняется
+        }
         for (const l of all) {
             const exp = this._expires(l), purge = this._purgeAt(l);
             if (t >= purge) { out.purged.push(item(l)); continue; }
@@ -537,7 +608,7 @@ class ListingStore {
         }
         if (dirty) {
             try { await this.file.save(this.data); }
-            catch (e) { this.logger.error?.(`listings sweep: ${e.code || e.message}`); return { warn: [], expired: [], bottom: [], purgeWarn: [], purged: [] }; }
+            catch (e) { this.logger.error?.(`listings sweep: ${e.code || e.message}`); return { warn: [], expired: [], bottom: [], purgeWarn: [], purged: [], ask: [], askRemind: [], hidden: [] }; }
         }
         return out;
     }
@@ -596,4 +667,4 @@ ListingStore.prototype.eraseUser = async function (userId) {
     return gone.map(l => l.id);
 };
 
-module.exports = { MAX_UNITS, ListingStore, cleanListing, cleanWalk, dayKey };
+module.exports = { MAX_UNITS, ListingStore, cleanListing, cleanWalk, dayKey, inWinter };

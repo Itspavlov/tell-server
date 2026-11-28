@@ -1662,6 +1662,27 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({ ok: true, listing: r.listing });
     }
 
+    // «Да, актуально» на вопрос про цены и даты (автопродление на зиму)
+    async function listingConfirm(req, res) {
+        if (!listings) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.listingSave.hit(user.id);
+        if (!rl.ok) return limited(res, rl);
+        const r = await listings.confirm(user, req.params.id);
+        if (!r.ok) return listingFail(res, r);
+        res.json({ ok: true, listing: r.listing });
+    }
+
+    async function listingAuto(req, res) {
+        if (!listings) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.listingSave.hit(user.id);
+        if (!rl.ok) return limited(res, rl);
+        const r = await listings.setAutoWinter(user, req.params.id, !!(req.body && req.body.on));
+        if (!r.ok) return listingFail(res, r);
+        res.json({ ok: true, listing: r.listing });
+    }
+
     // Занятые даты одного варианта (или самой карточки): {unit?: 'u1', busy: ['2027-07-01', ...]}
     async function listingBusy(req, res) {
         if (!listings) return res.status(404).json({ error: 'Not found' });
@@ -1747,7 +1768,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceDelete, listingBump, listingsMine, listingRepublish, listingsRefreshAll, listingBusy, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceDelete, listingBump, listingsMine, listingRepublish, listingsRefreshAll, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
 function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, limiters, io, push, pushStore, notifier, logger }) {
@@ -1864,6 +1885,8 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/listings/mine/refresh', express.json({ limit: '1kb' }), h.listingsRefreshAll);
     app.post('/api/listings/:id/busy', express.json({ limit: '20kb' }), h.listingBusy);
     app.post('/api/listings/:id/republish', express.json({ limit: '1kb' }), h.listingRepublish);
+    app.post('/api/listings/:id/confirm', express.json({ limit: '1kb' }), h.listingConfirm);
+    app.post('/api/listings/:id/auto', express.json({ limit: '1kb' }), h.listingAuto);
     app.get('/api/dviz', h.dvizList);
     app.get('/api/dviz/:id', h.dvizGet);
     app.post('/api/dviz', express.json({ limit: '3mb' }), h.dvizCreate);
