@@ -365,45 +365,49 @@ test('«Обновить все»: если файл не сохранился, 
     assert.equal(listings.get(id, true, 'u_1').status, 'archived');
 });
 
-const UNIT = (n, price, extra = {}) => ({ id: 'u' + n, name: 'Номер ' + n, priceNum: price, price: price + ' ₽/сут', guests: '2', rooms: '1 комната', busy: [], photos: [], ...extra });
+const UNIT = (n, price, extra = {}) => ({ id: 'u' + n, name: 'Номер ' + n, priceNum: price, price: price + ' ₽/сут', guests: '2', rooms: '1 комната', description: 'Коротко', amenities: ['Wi-Fi'], busy: [], photos: [], ...extra });
 
-test('варианты: цена карточки от самого дешёвого, гости — максимум, занято только когда заняты все варианты', async () => {
+test('варианты: карточка — первый вариант; цена «от», гости — максимум, занято только когда заняты все варианты', async () => {
     const { listings } = mk(); await listings.init();
-    const ad = AD({ priceNum: 99999, units: [
-        UNIT(1, 3000, { guests: '2', busy: ['2027-07-01', '2027-07-02'] }),
-        UNIT(2, 2500, { guests: '4', busy: ['2027-07-02', '2027-07-03'] }),
-        UNIT(3, 4000, { guests: '3', busy: ['2027-07-02'] })
-    ], busy: ['2030-01-01'] });
+    const ad = AD({ priceNum: 3000, price: '3000 ₽/сут', form: { guests: '2', rooms: '2 комнаты' }, busy: ['2027-07-01', '2027-07-02'], units: [
+        UNIT(1, 2500, { guests: '4', busy: ['2027-07-02', '2027-07-03'] }),
+        UNIT(2, 4000, { guests: '3', busy: ['2027-07-02'] })
+    ] });
     const r = await listings.save(user(1), { ad, profile: {} });
     assert.equal(r.ok, true);
     const l = r.listing;
     assert.equal(l.priceNum, 2500);
     assert.equal(l.price, 'от 2500 ₽/сут');
     assert.equal(l.unitsCount, 3);
-    assert.equal(l.units.length, 3);
+    assert.equal(l.units.length, 2);
     assert.deepEqual(l.busy, ['2027-07-02'], 'занято только 2 июля — когда заняты все три');
     assert.equal(l.form.guests, '4');
-    // в ленте варианты без фото и описаний
+    assert.deepEqual(l.main, { priceNum: 3000, price: '3000 ₽/сут', guests: '2', rooms: '2 комнаты', busy: ['2027-07-01', '2027-07-02'] });
+    assert.deepEqual(l.units[0].amenities, ['Wi-Fi']);
+    // в ленте варианты без фото и описаний, у первого — только цена и гости
     const light = listings.page().listings[0];
     assert.equal(light.unitsCount, 3);
     assert.ok(light.units.every(u => !('photos' in u) && !('busy' in u)));
+    assert.ok(!('busy' in light.main));
 });
 
 test('варианты: одна цена на всех — без «от»; без вариантов карточка как раньше', async () => {
     const { listings } = mk(); await listings.init();
-    const a = await listings.save(user(1), { ad: AD({ units: [UNIT(1, 3000), UNIT(2, 3000)] }), profile: {} });
-    assert.equal(a.listing.price, '3000 ₽/сут');
+    const a = await listings.save(user(1), { ad: AD({ units: [UNIT(1, 3000)] }), profile: {} });
+    assert.equal(a.listing.price, '3 000 ₽/сут');
+    assert.equal(a.listing.unitsCount, 2);
     const b = await listings.save(user(2), { ad: AD(), profile: {} });
     assert.equal(b.listing.unitsCount, 1);
     assert.deepEqual(b.listing.units, []);
+    assert.equal(b.listing.main, null);
     assert.equal(b.listing.priceNum, 3000);
 });
 
-test('варианты: больше 10, без имени или цены, чужой формат — отказ; фото не больше восьми на вариант и тридцати на карточку; id уникальны', async () => {
+test('варианты: больше 9 дополнительных, без имени или цены, чужой формат — отказ; фото 8 на вариант и 30 на карточку; id уникальны', async () => {
     const { listings } = mk(); await listings.init();
-    const many = Array.from({ length: 11 }, (_, i) => UNIT(i + 1, 1000));
+    const many = Array.from({ length: 10 }, (_, i) => UNIT(i + 1, 1000));
     assert.equal((await listings.save(user(1), { ad: AD({ units: many }), profile: {} })).ok, false);
-    assert.equal((await listings.save(user(1), { ad: AD({ units: Array.from({ length: 10 }, (_, i) => UNIT(i + 1, 1000)) }), profile: {} })).ok, true);
+    assert.equal((await listings.save(user(1), { ad: AD({ units: Array.from({ length: 9 }, (_, i) => UNIT(i + 1, 1000)) }), profile: {} })).ok, true);
     assert.equal((await listings.save(user(2), { ad: AD({ units: [UNIT(1, 1000, { name: '' })] }), profile: {} })).ok, false);
     assert.equal((await listings.save(user(2), { ad: AD({ units: [UNIT(1, 0)] }), profile: {} })).ok, false);
     assert.equal((await listings.save(user(2), { ad: AD({ units: 'x' }), profile: {} })).ok, false);
@@ -415,10 +419,54 @@ test('варианты: больше 10, без имени или цены, чу
     assert.equal((await listings.save(user(4), { ad: AD({ units: lots }), profile: {} })).ok, false, 'больше 30 фото на карточку — отказ');
 });
 
-test('варианты: поиск по датам видит карточку, пока свободен хоть один вариант', async () => {
+test('занятость: календарь карточки и варианта меняются отдельно, итог для ленты пересчитывается, чужой не может', async () => {
+    const { listings, clock } = mk(); await listings.init();
+    const id = (await listings.save(user(1), { ad: AD({ units: [UNIT(1, 3500)] }), profile: {} })).listing.id;
+    clock.t += 1000;
+    let r = await listings.setBusy(user(1), id, '', ['2027-07-05', '2027-07-06', 'мусор']);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.listing.main.busy, ['2027-07-05', '2027-07-06']);
+    assert.deepEqual(r.listing.units[0].busy, []);
+    assert.deepEqual(r.listing.busy, [], 'второй вариант свободен — для поиска карточка свободна');
+    assert.equal(r.listing.edited, clock.t, 'клиенты увидят, что карточка изменилась');
+    r = await listings.setBusy(user(1), id, 'u1', ['2027-07-06', '2027-07-07']);
+    assert.deepEqual(r.listing.busy, ['2027-07-06'], 'занято в обоих только 6 июля');
+    assert.equal((await listings.setBusy(user(2), id, '', [])).ok, false);
+    assert.equal((await listings.setBusy(user(1), id, 'u9', [])).ok, false);
+    assert.equal((await listings.setBusy(user(1), id, '', 'x')).ok, false);
+    // без вариантов — обычный календарь карточки
+    const solo = (await listings.save(user(1), { ad: AD(), profile: {} })).listing.id;
+    r = await listings.setBusy(user(1), solo, '', ['2027-08-01']);
+    assert.deepEqual(r.listing.busy, ['2027-08-01']);
+    assert.equal(r.listing.main, null);
+});
+
+test('занятость: не сохранилось — прежний календарь остался', async () => {
     const { listings } = mk(); await listings.init();
-    await listings.save(user(1), { ad: AD({ units: [UNIT(1, 3000, { busy: ['2027-07-10'] }), UNIT(2, 3500, { busy: [] })] }), profile: {} });
-    const { matchAd } = (() => { try { return require('../src/match'); } catch (e) { return {}; } })();
-    const raw = listings.raws()[0];
-    assert.equal(raw.ad.busy.includes('2027-07-10'), false);
+    const id = (await listings.save(user(1), { ad: AD({ busy: ['2027-07-01'], units: [UNIT(1, 3500, { busy: ['2027-07-01'] })] }), profile: {} })).listing.id;
+    const real = listings.file.save.bind(listings.file);
+    listings.file.save = async () => { throw new Error('disk'); };
+    assert.equal((await listings.setBusy(user(1), id, '', [])).ok, false);
+    listings.file.save = real;
+    const l = listings.get(id, true, 'u_1');
+    assert.deepEqual(l.main.busy, ['2027-07-01']);
+    assert.deepEqual(l.busy, ['2027-07-01']);
+});
+
+test('варианты: карточки первой версии (все варианты в units) при запуске переходят на новую схему', async () => {
+    const { cfg, listings, clock } = mk(); await listings.init();
+    const id = (await listings.save(user(1), { ad: AD(), profile: {} })).listing.id;
+    const l = listings.data.listings[id];
+    l.ad.units = [UNIT(1, 4000, { busy: ['2027-07-01'] }), UNIT(2, 3000)];
+    l.ad.priceNum = 3000; l.ad.price = 'от 3000 ₽/сут';
+    await listings.file.save(listings.data);
+    const again = new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: { ...cfg.limits, dailyListings: 1000 }, logger: silent, now: () => clock.t });
+    await again.init();
+    const m = again.get(id, true, 'u_1');
+    assert.equal(m.main.priceNum, 4000);
+    assert.deepEqual(m.main.busy, ['2027-07-01']);
+    assert.equal(m.units.length, 1);
+    assert.equal(m.units[0].priceNum, 3000);
+    assert.equal(m.priceNum, 3000);
+    assert.deepEqual(m.busy, [], 'второй вариант свободен');
 });

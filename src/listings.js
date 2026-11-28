@@ -21,7 +21,7 @@ function dayKey(ts, tz) {
 const CATEGORIES = ['apartment', 'house', 'hotel', 'room', 'guest'];
 const MAX_PER_USER = 20;
 const MAX_PHOTOS = 6;
-const MAX_UNITS = 10;        // вариантов (номеров, домиков) в одной карточке: один адрес — одна карточка
+const MAX_UNITS = 9;         // дополнительных вариантов (номеров, домиков); сама карточка — первый вариант, всего до 10
 const UNIT_PHOTOS = 8;       // фото одного варианта
 const UNITS_PHOTOS_TOTAL = 30; // и всего фото во всех вариантах карточки (иначе карточка разрастается до десятков мегабайт)
 const UNIT_ID_RE = /^u\d{1,2}$/;
@@ -80,12 +80,27 @@ function cleanUnits(v) {
         }
         units.push({
             id, name, priceNum, price: text(u.price, 30) || String(priceNum),
-            guests: text(u.guests, 10), rooms: text(u.rooms, 60), description: text(u.description, 300),
+            guests: text(u.guests, 10), rooms: text(u.rooms, 60), description: text(u.description, 500),
+            amenities: arr(u.amenities, 24).filter(a => typeof a === 'string' && KEY_RE.test(a)),
             busy: arr(u.busy, 400).filter(d => typeof d === 'string' && DATE_RE.test(d)), photos
         });
     }
     if (units.reduce((n, u) => n + u.photos.length, 0) > UNITS_PHOTOS_TOTAL) return fail('BAD_LISTING');
     return { ok: true, units };
+}
+
+// Карточка — это первый вариант (ad.main: своя цена, гости, комнаты, календарь), ad.units — остальные.
+// Поля карточки, по которым работают лента, поиск и карта, считаются из всех вариантов сразу:
+// цена «от» самой низкой, гостей — максимум, занято только то, что занято во всех вариантах сразу.
+function deriveCard(a) {
+    if (!a.units || !a.units.length || !a.main) return;
+    const all = [{ priceNum: a.main.priceNum, price: a.main.price, guests: a.main.guests, busy: a.main.busy || [] }, ...a.units];
+    const cheapest = all.reduce((m, x) => (x.priceNum < m.priceNum ? x : m));
+    a.priceNum = cheapest.priceNum;
+    a.price = (all.some(x => x.priceNum !== cheapest.priceNum) ? 'от ' : '') + cheapest.price;
+    a.busy = all[0].busy.filter(d => all.every(x => (x.busy || []).includes(d)));
+    const g = all.map(x => parseInt(x.guests, 10)).filter(n => n > 0);
+    a.form = { ...(a.form || {}), guests: g.length ? String(Math.max(...g)) : '' };
 }
 
 // Возвращает { ok, value } или { ok:false }
@@ -97,9 +112,7 @@ function cleanListing(raw, rawProfile) {
     const cu = cleanUnits(raw.units);
     if (!cu.ok) return cu;
     const units = cu.units;
-    // с вариантами цена карточки — от самого дешёвого, занято только то, что занято во всех вариантах сразу (иначе ищущему нашлось бы место)
-    const cheapest = units.length ? units.reduce((m, u) => (u.priceNum < m.priceNum ? u : m)) : null;
-    const priceNum = cheapest ? cheapest.priceNum : num(raw.priceNum, 1, 1e9);
+    const priceNum = num(raw.priceNum, 1, 1e9);
     if (title.length < 3 || priceNum === null) return fail('BAD_LISTING');
 
     const photos = [];
@@ -118,16 +131,11 @@ function cleanListing(raw, rawProfile) {
     const terms = arr(raw.terms, 8).map(t => (t && ICON_RE.test(t.i) ? { i: t.i, l: text(t.l, 40), v: text(t.v, 160) } : null)).filter(t => t && t.l && t.v);
     const amenities = arr(raw.amenities, 24).filter(a => typeof a === 'string' && KEY_RE.test(a));
     const rules = arr(raw.rules, 10).map(r => text(r, 120)).filter(Boolean);
-    let busy = arr(raw.busy, 400).filter(d => typeof d === 'string' && DATE_RE.test(d));
-    if (units.length) busy = units[0].busy.filter(d => units.every(u => u.busy.includes(d)));
+    const busy = arr(raw.busy, 400).filter(d => typeof d === 'string' && DATE_RE.test(d));
     const form = raw.form && typeof raw.form === 'object' ? {
         rooms: text(raw.form.rooms, 60), guests: text(raw.form.guests, 10), from: text(raw.form.from, 10),
         out: text(raw.form.out, 10), deposit: text(raw.form.deposit, 60), how: text(raw.form.how, 160), rules: text(raw.form.rules, 1200)
     } : {};
-    if (units.length) {
-        const g = units.map(u => parseInt(u.guests, 10)).filter(n => n > 0);
-        form.guests = g.length ? String(Math.max(...g)) : '';       // для фильтра по гостям: вместит ли хоть один вариант
-    }
 
     const pr = rawProfile && typeof rawProfile === 'object' ? rawProfile : {};
     let phone = text(pr.phone, 20);
@@ -135,25 +143,19 @@ function cleanListing(raw, rawProfile) {
     let avatar = '';
     if (pr.avatar) { avatar = cleanImage(pr.avatar, AVATAR_BYTES) || ''; }
 
-    return {
-        ok: true,
-        value: {
-            ad: {
-                type, category, title, priceNum,
-                price: cheapest
-                    ? (units.some(u => u.priceNum !== cheapest.priceNum) ? 'от ' : '') + cheapest.price
-                    : (text(raw.price, 30) || String(priceNum)),
-                ...(units.length ? { units } : {}),
-                location: text(raw.location, 120),
-                description: text(raw.description, 2000),
-                photos, thumb, facts, terms, amenities, rules, busy, form,
-                ...(cleanWalk(raw.walk) ? { walk: cleanWalk(raw.walk) } : {}),
-                coords: cleanCoords(raw.coords), beach: cleanCoords(raw.beach),
-                since: num(raw.since, 1990, 2100) || new Date().getFullYear()
-            },
-            owner: { phone, about: text(pr.about, 600), avatar }
-        }
+    const price = text(raw.price, 30) || String(priceNum);
+    const ad = {
+        type, category, title, priceNum, price,
+        ...(units.length ? { units, main: { priceNum, price, guests: form.guests || '', rooms: form.rooms || '', busy } } : {}),
+        location: text(raw.location, 120),
+        description: text(raw.description, 2000),
+        photos, thumb, facts, terms, amenities, rules, busy, form,
+        ...(cleanWalk(raw.walk) ? { walk: cleanWalk(raw.walk) } : {}),
+        coords: cleanCoords(raw.coords), beach: cleanCoords(raw.beach),
+        since: num(raw.since, 1990, 2100) || new Date().getFullYear()
     };
+    deriveCard(ad);
+    return { ok: true, value: { ad, owner: { phone, about: text(pr.about, 600), avatar } } };
 }
 
 class ListingStore {
@@ -210,11 +212,19 @@ class ListingStore {
             for (const l of sales) { delete this.data.listings[l.id]; this.removedSales.push({ id: l.id, ownerId: l.ownerId, title: l.ad && l.ad.title }); }
             n += sales.length;
         }
-        let stamped = 0;
+        let stamped = 0, legacy = 0;
         for (const l of Object.values(this.data.listings)) {
             if (!l.publishedAt) { l.publishedAt = t; stamped++; }
+            const a = l.ad;
+            if (a && Array.isArray(a.units) && a.units.length && !a.main) {         // первая версия вариантов: первый вариант переходит в саму карточку
+                const u0 = a.units.shift();
+                a.main = { priceNum: u0.priceNum, price: u0.price, guests: u0.guests || '', rooms: u0.rooms || '', busy: u0.busy || [] };
+                a.priceNum = u0.priceNum; a.price = u0.price; a.busy = a.main.busy;
+                if (!a.units.length) { delete a.units; delete a.main; } else deriveCard(a);
+                legacy++;
+            }
         }
-        n += stamped;
+        n += stamped + legacy;
         if (n) await this.file.save(this.data);
         this.migrated = { sales: sales.length, stamped };
         return n ? `продаж удалено ${sales.length}, получили срок ${stamped}` : '';
@@ -238,7 +248,8 @@ class ListingStore {
             thumb: cover, partial: !full, photoCount: a.photos.length,
             walk: a.walk || null,
             views: 0, isVerified: !!(u && u.verified), isUrgent: false,
-            unitsCount: (a.units || []).length || 1,
+            unitsCount: (a.units || []).length + 1,
+            main: a.main ? (full ? a.main : { priceNum: a.main.priceNum, price: a.main.price, guests: a.main.guests, rooms: a.main.rooms }) : null,
             units: (a.units || []).map(u => (full ? u : { id: u.id, name: u.name, priceNum: u.priceNum, price: u.price, guests: u.guests })),
             facts: a.facts, amenities: a.amenities, terms: a.terms, rules: a.rules,
             coords: a.coords, beach: a.beach, busy: a.busy, form: full ? a.form : undefined,
@@ -400,6 +411,33 @@ class ListingStore {
         try { await this.file.save(this.data); }
         catch (e) { l.updated = prev.updated; if (prev.bumpedAt === undefined) delete l.bumpedAt; else l.bumpedAt = prev.bumpedAt; return fail('STORE_UNAVAILABLE'); }
         return { ok: true, listing: this._compose(l, false) };
+    }
+
+    // Только календарь занятости: без полной правки карточки и без расхода лимита. unitId пустой — календарь самой карточки (первого варианта).
+    async setBusy(user, id, unitId, rawDates) {
+        const l = typeof id === 'string' ? this.data.listings[id] : null;
+        if (!l) return fail('LISTING_NOT_FOUND');
+        if (l.ownerId !== user.id) return fail('NOT_OWNER');
+        if (!Array.isArray(rawDates) || rawDates.length > 800) return fail('BAD_LISTING');
+        const dates = [...new Set(rawDates.filter(d => typeof d === 'string' && DATE_RE.test(d)))].sort().slice(0, 400);
+        const a = l.ad, hasUnits = Array.isArray(a.units) && a.units.length > 0 && a.main;
+        const prev = JSON.parse(JSON.stringify({ busy: a.busy, main: a.main || null, units: a.units || null, price: a.price, priceNum: a.priceNum, form: a.form, editedAt: l.editedAt }));
+        if (unitId) {
+            const u = hasUnits ? a.units.find(x => x.id === unitId) : null;
+            if (!u) return fail('LISTING_NOT_FOUND');
+            u.busy = dates;
+        } else if (hasUnits) a.main.busy = dates;
+        else a.busy = dates;
+        deriveCard(a);
+        l.editedAt = this.now();
+        try { await this.file.save(this.data); }
+        catch (e) {
+            a.busy = prev.busy; a.price = prev.price; a.priceNum = prev.priceNum; a.form = prev.form;
+            if (prev.main) a.main = prev.main; if (prev.units) a.units = prev.units;
+            if (prev.editedAt === undefined) delete l.editedAt; else l.editedAt = prev.editedAt;
+            return fail('STORE_UNAVAILABLE');
+        }
+        return { ok: true, listing: this._compose(l, true) };
     }
 
     // «Опубликовать снова»: новый срок в ленте (полные 7 дней), карточка наверху. Работает и для снятой, и для ещё активной.
