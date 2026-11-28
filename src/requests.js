@@ -330,7 +330,7 @@ class RequestStore {
         if (r.ownerId === user.id) return fail('BAD_REQUEST');
         if (this._status(r) !== 'active') return fail('REQUEST_CLOSED');
         const l = listings.rawById(listingId);
-        if (!l || l.ownerId !== user.id) return fail('LISTING_NOT_FOUND');
+        if (!l || l.ownerId !== user.id || (listings.statusOf && listings.statusOf(l) !== 'active')) return fail('LISTING_NOT_FOUND');
         if (!matches(r, l)) return fail('OFFER_MISMATCH');          // занято на эти даты, дороже бюджета и т. п.
         const all = Object.values(this.data.offers);
         if (all.some(o => o.requestId === requestId && o.listingId === listingId)) return fail('OFFER_DUPLICATE');

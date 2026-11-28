@@ -800,7 +800,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
 
     // ---------- объявления ----------
     const listingFail = (res, r) => res.status(
-        r.code === 'LISTING_NOT_FOUND' ? 404 : (r.code === 'NOT_OWNER' || r.code === 'NOT_VERIFIED') ? 403 :
+        r.code === 'LISTING_NOT_FOUND' ? 404 : (r.code === 'NOT_OWNER' || r.code === 'NOT_VERIFIED') ? 403 : r.code === 'LISTING_ARCHIVED' ? 409 :
         (r.code === 'STORE_UNAVAILABLE' || r.code === 'LISTINGS_FULL') ? 503 : (r.code === 'DAILY_LIMIT' || r.code === 'BUMP_WAIT') ? 429 : 400
     ).json({ ok: false, code: r.code, message: r.message, quota: r.quota, ...(r.wait ? { wait: r.wait } : {}) });
 
@@ -1088,10 +1088,10 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const r = limiters.history.hit(ipOf(req));
         if (!r.ok) return limited(res, r);
         const lite = req.query.lite === '1';   // карточка для ленты: без полной версии и без счёта просмотра
-        const l = listings.get(req.params.id, !lite);
+        const viewer = accounts && accounts.authenticate(bearer(req));
+        const l = listings.get(req.params.id, !lite, viewer ? viewer.id : null);   // снятое с ленты видит только хозяин
         if (!l || hiddenFrom('listing', l, reports && reports.isHidden('listing', l.id) ? viewerOf(req) : null)) return res.status(404).json({ ok: false, code: 'LISTING_NOT_FOUND' });
         if (stats && !lite) {
-            const viewer = accounts && accounts.authenticate(bearer(req));
             if (!viewer || viewer.id !== l.ownerId) stats.view(l.id, viewer ? viewer.id : 'ip:' + ipOf(req));
         }
         res.json({ ok: true, listing: l });
@@ -1278,7 +1278,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const user = needUser(req, res); if (!user) return;
         const rl = limiters.history.hit(user.id);
         if (!rl.ok) return limited(res, rl);
-        const mine = listings.raws().filter(l => l.ownerId === user.id).sort((a, b) => b.updated - a.updated);
+        const mine = listings.rawsAll().filter(l => l.ownerId === user.id).sort((a, b) => b.updated - a.updated);
         const chatsBy = {}; let chatsAll = 0, chatsWeek = 0;
         if (dms) for (const c of Object.values(dms.data.convs)) {
             if (c.ownerKey !== user.key || !c.messages.length) continue;
@@ -1635,6 +1635,28 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({ ok: true });
     }
 
+    // Все объявления хозяина, включая снятые с ленты («Мои публикации»)
+    function listingsMine(req, res) {
+        if (!listings) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.history.hit(user.id);
+        if (!rl.ok) return limited(res, rl);
+        res.set('Cache-Control', 'no-store');
+        res.json({ ok: true, listings: listings.mine(user.id) });
+    }
+
+    // «Опубликовать снова»: полный новый срок в ленте, без правок и без расхода дневного лимита
+    async function listingRepublish(req, res) {
+        if (!listings) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.listingSave.hit(user.id);
+        if (!rl.ok) return limited(res, rl);
+        const r = await listings.republish(user, req.params.id);
+        if (!r.ok) return listingFail(res, r);
+        io.emit('listing-changed', { id: r.listing.id });
+        res.json({ ok: true, listing: r.listing });
+    }
+
     async function listingBump(req, res) {
         if (!listings) return res.status(404).json({ error: 'Not found' });
         const user = needUser(req, res); if (!user) return;
@@ -1695,7 +1717,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceDelete, listingBump, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceDelete, listingBump, listingsMine, listingRepublish, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
 function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, limiters, io, push, pushStore, notifier, logger }) {
@@ -1799,6 +1821,7 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.delete('/api/searches/:id', h.searchRemove);
     app.get('/api/listings', h.listingsList);
     app.get('/api/listings/map', h.listingsMap);
+    app.get('/api/listings/mine', h.listingsMine);
     app.get('/api/listings/quota', h.listingQuota);
     app.get('/api/invites/me', h.invitesMe);
     app.get('/api/listings/:id', h.listingGet);
@@ -1808,6 +1831,7 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.delete('/api/reviews/:id', h.reviewDelete);
     app.post('/api/listings', express.json({ limit: '5mb' }), h.listingSave);
     app.post('/api/listings/:id/bump', express.json({ limit: '1kb' }), h.listingBump);
+    app.post('/api/listings/:id/republish', express.json({ limit: '1kb' }), h.listingRepublish);
     app.get('/api/dviz', h.dvizList);
     app.get('/api/dviz/:id', h.dvizGet);
     app.post('/api/dviz', express.json({ limit: '3mb' }), h.dvizCreate);

@@ -258,7 +258,8 @@ test('page: курсор отдаёт всё без потерь и сообща
     const Listings = ListingStore;
     const L = Object.create(Listings.prototype);
     L.data = { listings: {} };
-    for (let i = 0; i < 5; i++) L.data.listings['l' + i] = { id: 'l' + i, updated: 100 + Math.min(i, 3) };
+    L.limits = {}; L.now = () => 200;       // карточки свежие: срок ещё не вышел
+    for (let i = 0; i < 5; i++) L.data.listings['l' + i] = { id: 'l' + i, updated: 100 + Math.min(i, 3), publishedAt: 100 };
     L._compose = (l) => ({ id: l.id, updated: l.updated });
     const p1 = L.page({ limit: 2 });
     assert.deepEqual(p1.listings.map(x => x.id), ['l3', 'l4']);   // равные метки: порядок по id, ничего не теряется
@@ -303,7 +304,7 @@ test('карта: тысячи объявлений не тянем — круж
     const base = listings.data.listings;
     for (let i = 0; i < 600; i++) {
         const id = 'ls_t' + i;
-        base[id] = { id, ownerId: u.id, ownerName: 'Хозяйка', created: i, updated: i, owner: {}, ad: { ...AD(), coords: [44.85 + (i % 30) * 0.003, 37.25 + Math.floor(i / 30) * 0.004], photos: [], thumb: '' } };
+        base[id] = { id, ownerId: u.id, ownerName: 'Хозяйка', created: i, updated: i, publishedAt: Date.now(), owner: {}, ad: { ...AD(), coords: [44.85 + (i % 30) * 0.003, 37.25 + Math.floor(i / 30) * 0.004], photos: [], thumb: '' } };
     }
     let r = res(); h.listingsMap(mapQ({ bbox: '44.7,37.1,45.1,37.5', z: '11' }), r);
     assert.equal(r.code, 200);

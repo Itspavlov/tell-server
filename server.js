@@ -114,6 +114,21 @@ async function start(env = process.env, logger = console) {
         allowRequest: (req, cb) => layer.allowRequest(req, cb)
     });
     const notifier = createNotifier({ io, push, inbox, logger });
+
+    // Миграция удалила объявления о продаже (listings.js, _migrate): чистим связанное и сообщаем хозяевам
+    if (listings.removedSales && listings.removedSales.length) {
+        const byOwner = new Map();
+        for (const x of listings.removedSales) {
+            await reviews.dropListing(x.id).catch(() => {});
+            stats.drop(x.id);
+            byOwner.set(x.ownerId, (byOwner.get(x.ownerId) || 0) + 1);
+        }
+        for (const [ownerId, n] of byOwner) notifier.notify([ownerId], {
+            kind: 'listing', title: n > 1 ? 'Объявления о продаже удалены' : 'Объявление о продаже удалено',
+            body: 'В приложении теперь только аренда жилья: посуточно и на длительный срок', open: 'profile', tag: 'lst-sales-' + ownerId
+        });
+        logger.info(`Продажа: удалено объявлений ${listings.removedSales.length} (копия в listings-sales-removed-*.json)`);
+    }
     layer = createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, limiters, notifier, logger });
     io.on('connection', layer.onConnection);
     // игровые комнаты на двоих (отдельное пространство имён, мессенджера не касается)
@@ -131,6 +146,21 @@ async function start(env = process.env, logger = console) {
     mediaSweeper.unref();
     const inviteSweeper = setInterval(() => invites.sweep(), 6 * 3600 * 1000);
     inviteSweeper.unref();
+    // жильё: раз в 10 минут снимаем с ленты истёкшие карточки, предупреждаем хозяев, напоминаем про «Поднять», удаляем старый архив
+    const listingSweep = async () => {
+        const r = await listings.sweep();
+        const q = (t) => '«' + notifier.cut(t || 'Объявление', 60) + '»';
+        for (const x of r.warn) notifier.notify([x.ownerId], { kind: 'listing', title: 'Объявление скоро пропадёт из ленты', body: q(x.title) + ' уйдёт из ленты через сутки. Опубликуйте его снова, чтобы оно осталось', open: 'profile', tag: 'lst-warn-' + x.id });
+        for (const x of r.expired) notifier.notify([x.ownerId], { kind: 'listing', title: 'Объявление снято с ленты', body: q(x.title) + ' хранится в «Моих публикациях» 90 дней. Нажмите «Опубликовать снова»', open: 'profile', tag: 'lst-exp-' + x.id });
+        for (const x of r.bottom) notifier.notify([x.ownerId], { kind: 'listing', title: 'Объявление внизу ленты', body: q(x.title) + ' опустилось вниз. Поднимите его бесплатно, и оно снова встанет наверх', open: 'profile', tag: 'lst-bottom-' + x.id });
+        for (const x of r.purgeWarn) notifier.notify([x.ownerId], { kind: 'listing', title: 'Объявление удалится через 7 дней', body: q(x.title) + ' хранится в архиве. Опубликуйте его снова, если оно ещё нужно', open: 'profile', tag: 'lst-purge-' + x.id });
+        for (const x of r.purged) { await reviews.dropListing(x.id).catch(() => {}); stats.drop(x.id); }
+        if (r.expired.length || r.purged.length) io.emit('listing-changed', {});
+    };
+    const listingSweeper = setInterval(() => listingSweep().catch((e) => logger.error(`listings sweep: ${e.message}`)), 10 * 60 * 1000);
+    listingSweeper.unref();
+    const listingFirst = setTimeout(() => listingSweep().catch(() => {}), 60 * 1000);
+    listingFirst.unref();
     const requestSweeper = setInterval(() => requests.sweep().catch(() => {}), 6 * 3600 * 1000);
     requestSweeper.unref();
     // раз в 10 минут: сообщаем, что у запроса закончился срок

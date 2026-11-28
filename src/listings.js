@@ -21,6 +21,7 @@ function dayKey(ts, tz) {
 const CATEGORIES = ['apartment', 'house', 'hotel', 'room', 'guest'];
 const MAX_PER_USER = 20;
 const MAX_PHOTOS = 6;
+const HOUR = 3600 * 1000, DAY = 24 * HOUR;
 const PHOTO_BYTES = 350_000;
 const THUMB_BYTES = 80_000;
 const AVATAR_BYTES = 120_000;
@@ -57,7 +58,7 @@ function cleanWalk(v) {
 // Возвращает { ok, value } или { ok:false }
 function cleanListing(raw, rawProfile) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('BAD_LISTING');
-    const type = raw.type === 'sale' ? 'sale' : 'rent';
+    const type = 'rent';   // продажа убрана: в приложении только аренда (посуточно и на длительный срок)
     const category = CATEGORIES.includes(raw.category) ? raw.category : 'apartment';
     const title = text(raw.title, 100);
     const priceNum = num(raw.priceNum, 1, 1e9);
@@ -128,11 +129,49 @@ class ListingStore {
         return n;
     }
 
+    // Сроки жизни карточки (всё берётся из настроек, но есть значения по умолчанию)
+    _ttl() { return (this.limits.listingTtlDays || 7) * DAY; }
+    _bumpWait() { return (this.limits.listingBumpHours || 24) * HOUR; }
+    _archiveTtl() { return (this.limits.listingArchiveDays || 90) * DAY; }
+    _pubAt(l) { return l.publishedAt || l.created; }
+    _expires(l) { return this._pubAt(l) + this._ttl(); }
+    // active — в ленте, archived — «Снято»: лежит только у хозяина, пока не пройдёт срок хранения
+    statusOf(l) { return this.now() >= this._expires(l) ? 'archived' : 'active'; }
+    _purgeAt(l) { return this._expires(l) + this._archiveTtl(); }
+    _isActive(l) { return this.statusOf(l) === 'active'; }
+
     async init() {
         const d = await this.file.load({ listings: {} });
         this.data = { listings: d.listings || {}, quota: d.quota || {} };
+        this.removedSales = [];        // кого и что удалила миграция (server.js сообщает хозяевам и чистит связанное)
+        const changed = await this._migrate();
         this.bytes = JSON.stringify(this.data).length;
-        this.logger.info?.(`Объявления: ${Object.keys(this.data.listings).length}, ${(this.bytes / 1048576).toFixed(1)} МБ`);
+        this.logger.info?.(`Объявления: ${Object.keys(this.data.listings).length}, ${(this.bytes / 1048576).toFixed(1)} МБ${changed ? ` (миграция: ${changed})` : ''}`);
+    }
+
+    // Одноразовая подгонка старых данных под новые правила.
+    //  • Продажа больше не поддерживается: такие объявления удаляются. Перед этим полная копия
+    //    пишется в listings-sales-removed-<дата>.json рядом с listings.json.
+    //  • Объявлениям без даты публикации даётся полный срок (7 дней) с момента запуска.
+    async _migrate() {
+        const t = this.now();
+        const sales = Object.values(this.data.listings).filter(l => l.ad && l.ad.type === 'sale');
+        let n = 0;
+        if (sales.length) {
+            const stamp = new Date(t).toISOString().replace(/[:.]/g, '-');
+            const bak = new JsonFile({ file: path.join(path.dirname(this.file.file), `listings-sales-removed-${stamp}.json`), fsImpl: this.file.fs });
+            await bak.save({ removedAt: t, listings: sales });      // не получилось сохранить копию — сервер не стартует, ничего не удалено
+            for (const l of sales) { delete this.data.listings[l.id]; this.removedSales.push({ id: l.id, ownerId: l.ownerId, title: l.ad && l.ad.title }); }
+            n += sales.length;
+        }
+        let stamped = 0;
+        for (const l of Object.values(this.data.listings)) {
+            if (!l.publishedAt) { l.publishedAt = t; stamped++; }
+        }
+        n += stamped;
+        if (n) await this.file.save(this.data);
+        this.migrated = { sales: sales.length, stamped };
+        return n ? `продаж удалено ${sales.length}, получили срок ${stamped}` : '';
     }
 
     _compose(l, full) {
@@ -142,7 +181,10 @@ class ListingStore {
         const ls = this.reviews ? this.reviews.listingStats(l.id) : { rating: null, count: 0 };
         const os = this.reviews ? this.reviews.ownerStats(l.ownerId) : { rating: null, count: 0 };
         return {
-            id: l.id, ownerId: l.ownerId, created: l.created, updated: l.updated,
+            id: l.id, ownerId: l.ownerId, created: l.created, updated: l.updated, edited: l.editedAt || 0,
+            status: this.statusOf(l), publishedAt: this._pubAt(l), expires: this._expires(l),
+            ...(this._isActive(l) ? {} : { purgeAt: this._purgeAt(l) }),
+            bumpAt: l.bumpedAt ? l.bumpedAt + this._bumpWait() : 0,
             type: a.type, category: a.category || 'apartment', title: a.title, priceNum: a.priceNum, price: a.price,
             location: a.location, description: a.description,
             image: cover || (full && a.photos[0]) || '',
@@ -170,12 +212,17 @@ class ListingStore {
         return { used, limit, left: Math.max(0, limit - used), day };
     }
 
+    // Лента: только то, что не снято, свежее поднятие выше
+    _feed() {
+        return Object.values(this.data.listings).filter(l => this._isActive(l)).sort((a, b) =>
+            (b.updated - a.updated) || ((b.bumpedAt || 0) - (a.bumpedAt || 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    }
+
     // Страница ленты: новые сверху (при равных метках выше поднятое). before — id последнего полученного объявления.
     // next не null, если есть ещё страницы (раньше лишнее молча отрезалось на 200-м).
     page({ limit = 100, before = null } = {}) {
         const lim = Math.min(200, Math.max(1, Number(limit) || 100));
-        let all = Object.values(this.data.listings).sort((a, b) =>
-            (b.updated - a.updated) || ((b.bumpedAt || 0) - (a.bumpedAt || 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        let all = this._feed();
         const total = all.length;
         if (typeof before === 'string' && before) {
             const i = all.findIndex(l => l.id === before);
@@ -200,6 +247,7 @@ class ListingStore {
         const inBox = [];
         for (const l of Object.values(this.data.listings)) {
             const a = l.ad;
+            if (!this._isActive(l)) continue;
             if (skip && skip(l.id, l.ownerId)) continue;
             if (test) {
                 const u = this.accounts.byId(l.ownerId);
@@ -230,9 +278,18 @@ class ListingStore {
         return { total, noPoint, inView: inBox.length, pins: pins.slice(0, maxPins), clusters: clusters.slice(0, maxClusters) };
     }
 
-    get(id, full = true) {
+    // Снятое с ленты видит только хозяин (viewerId); остальным его как будто нет
+    get(id, full = true, viewerId = null) {
         const l = typeof id === 'string' ? this.data.listings[id] : null;
-        return l ? this._compose(l, full) : null;
+        if (!l) return null;
+        if (!this._isActive(l) && !(viewerId && viewerId === l.ownerId)) return null;
+        return this._compose(l, full);
+    }
+
+    // Все объявления человека, включая снятые («Мои публикации»), новые сверху
+    mine(userId) {
+        return Object.values(this.data.listings).filter(l => l.ownerId === userId)
+            .sort((a, b) => (b.updated - a.updated) || (a.id < b.id ? -1 : 1)).map(l => this._compose(l, false));
     }
 
     async save(user, payload) {
@@ -263,10 +320,12 @@ class ListingStore {
 
         const t = this.now();
         if (!l) {
-            l = { id: 'l_' + crypto.randomBytes(8).toString('hex'), ownerId: user.id, ownerName: user.name, created: t };
+            l = { id: 'l_' + crypto.randomBytes(8).toString('hex'), ownerId: user.id, ownerName: user.name, created: t, publishedAt: t, updated: t };
             this.data.listings[l.id] = l;
+        } else {
+            l.editedAt = t;      // правка не поднимает карточку в ленте и не продлевает срок: для этого есть «Поднять» и «Опубликовать снова»
         }
-        l.ad = c.value.ad; l.owner = c.value.owner; l.updated = t; l.ownerName = user.name;
+        l.ad = c.value.ad; l.owner = c.value.owner; l.ownerName = user.name;
         const oldBytes = this.bytes;
         this.bytes += added;
         try { await this.file.save(this.data); }
@@ -280,13 +339,14 @@ class ListingStore {
         return { ok: true, listing: this._compose(l, true), quota: this.quota(user.id), created: isNew };
     }
 
-    // «Опубликовать заново»: объявление встаёт наверх ленты без правок и без расхода дневного лимита
+    // «Поднять»: карточка встаёт наверх ленты, не чаще раза в 24 часа. Срок в ленте не продлевается.
     async bump(user, id) {
         const l = typeof id === 'string' ? this.data.listings[id] : null;
         if (!l) return fail('LISTING_NOT_FOUND');
         if (l.ownerId !== user.id) return fail('NOT_OWNER');
-        const t = this.now(), wait = 6 * 3600 * 1000;
-        if (l.bumpedAt && t - l.bumpedAt < wait) return fail('BUMP_WAIT', { wait: Math.ceil((wait - (t - l.bumpedAt)) / 1000) });
+        if (!this._isActive(l)) return fail('LISTING_ARCHIVED');
+        const t = this.now(), wait = this._bumpWait();
+        if (l.bumpedAt && t - l.bumpedAt < wait) return fail('BUMP_WAIT', { message: 'Поднимать объявление можно раз в 24 часа', wait: Math.ceil((wait - (t - l.bumpedAt)) / 1000) });
         const prev = { updated: l.updated, bumpedAt: l.bumpedAt };
         l.updated = t; l.bumpedAt = t;
         try { await this.file.save(this.data); }
@@ -294,18 +354,93 @@ class ListingStore {
         return { ok: true, listing: this._compose(l, false) };
     }
 
+    // «Опубликовать снова»: новый срок в ленте (полные 7 дней), карточка наверху. Работает и для снятой, и для ещё активной.
+    // Без правок и без расхода дневного лимита; счётчик «Поднять» тоже сбрасывается.
+    async republish(user, id) {
+        const l = typeof id === 'string' ? this.data.listings[id] : null;
+        if (!l) return fail('LISTING_NOT_FOUND');
+        if (l.ownerId !== user.id) return fail('NOT_OWNER');
+        const t = this.now(), wait = this._bumpWait();
+        // у ещё не снятой карточки «Опубликовать снова» — не чаще раза в 24 часа, иначе это «Поднять» в обход паузы
+        if (this._isActive(l)) {
+            const gap = t - Math.max(this._pubAt(l), l.bumpedAt || 0);
+            if (gap < wait) return fail('BUMP_WAIT', { message: 'Опубликовать снова можно раз в 24 часа', wait: Math.ceil((wait - gap) / 1000) });
+        }
+        const prev = { publishedAt: l.publishedAt, updated: l.updated, bumpedAt: l.bumpedAt, notified: l.notified };
+        l.publishedAt = t; l.updated = t; l.bumpedAt = t; delete l.notified;          // и «Поднять» после этого тоже через 24 часа
+        try { await this.file.save(this.data); }
+        catch (e) {
+            l.publishedAt = prev.publishedAt; l.updated = prev.updated;
+            if (prev.bumpedAt === undefined) delete l.bumpedAt; else l.bumpedAt = prev.bumpedAt;
+            if (prev.notified !== undefined) l.notified = prev.notified;
+            return fail('STORE_UNAVAILABLE');
+        }
+        return { ok: true, listing: this._compose(l, false) };
+    }
+
+    // Периодическая работа (раз в 10 минут). Возвращает, о чём сообщить хозяевам:
+    //  warn — через сутки карточка уйдёт из ленты; expired — только что снята; bottom — карточка ниже 30-го места, подъём доступен;
+    //  purgeWarn — через 7 дней снятую карточку удалят насовсем. Старше 90 дней после снятия удаляются сразу (purged).
+    // Каждое уведомление уходит один раз за круг публикации (флаги в l.notified привязаны к дате публикации).
+    async sweep() {
+        const t = this.now();
+        const out = { warn: [], expired: [], bottom: [], purgeWarn: [], purged: [] };
+        const warnBefore = (this.limits.listingWarnHours || 24) * HOUR;
+        const purgeWarnBefore = (this.limits.listingPurgeWarnDays || 7) * DAY;
+        const rankLimit = this.limits.feedBottomRank || 30;
+        const bottomGap = (this.limits.listingBottomRemindHours || 72) * HOUR;
+        let dirty = false;
+        const item = (l) => ({ id: l.id, ownerId: l.ownerId, title: l.ad && l.ad.title, expires: this._expires(l), purgeAt: this._purgeAt(l) });
+        const flag = (l, k) => {
+            const n = l.notified || (l.notified = {});
+            if (n[k] === this._pubAt(l)) return false;
+            n[k] = this._pubAt(l); dirty = true; return true;
+        };
+        const all = Object.values(this.data.listings);
+        for (const l of all) {
+            const exp = this._expires(l), purge = this._purgeAt(l);
+            if (t >= purge) { out.purged.push(item(l)); continue; }
+            if (t >= exp) {
+                if (flag(l, 'expired')) out.expired.push(item(l));
+                if (t >= purge - purgeWarnBefore && flag(l, 'purgeWarn')) out.purgeWarn.push(item(l));
+            } else if (t >= exp - warnBefore && flag(l, 'warn')) out.warn.push(item(l));
+        }
+        // ниже N-го места в ленте и «Поднять» уже можно: напоминаем не чаще раза в bottomGap и не больше одного раза в сутки на человека
+        const feed = this._feed();
+        const perOwner = new Set(all.filter(x => x.bottomAt && t - x.bottomAt < DAY).map(x => x.ownerId));
+        feed.forEach((l, i) => {
+            if (i < rankLimit || perOwner.has(l.ownerId)) return;
+            if (l.bumpedAt && t - l.bumpedAt < this._bumpWait()) return;
+            if (t >= this._expires(l) - warnBefore) return;                       // скоро и так снимется: пусть хозяин решает про «Опубликовать снова»
+            if (l.bottomAt && t - l.bottomAt < bottomGap) return;
+            l.bottomAt = t; dirty = true; perOwner.add(l.ownerId);
+            out.bottom.push({ ...item(l), rank: i + 1 });
+        });
+        if (out.purged.length) {
+            for (const x of out.purged) delete this.data.listings[x.id];
+            this.bytes = JSON.stringify(this.data).length;
+            dirty = true;
+        }
+        if (dirty) {
+            try { await this.file.save(this.data); }
+            catch (e) { this.logger.error?.(`listings sweep: ${e.code || e.message}`); return { warn: [], expired: [], bottom: [], purgeWarn: [], purged: [] }; }
+        }
+        return out;
+    }
+
     // Нужен ли файл ленты кадров какому-нибудь объявлению (иначе его можно удалять)
     usesWalk(id) { return Object.values(this.data.listings).some(l => l.ad && l.ad.walk && l.ad.walk.id === id); }
 
     // Для подбора: объявления в «сыром» виде и лёгкая карточка для показа
-    raws() { return Object.values(this.data.listings); }
+    raws() { return Object.values(this.data.listings).filter(l => this._isActive(l)); }       // только то, что в ленте
+    rawsAll() { return Object.values(this.data.listings); }
     rawById(id) { return typeof id === 'string' ? this.data.listings[id] || null : null; }
     light(l) { return this._compose(l, false); }
 
     // Для модерации: все объявления с владельцами
     listAll() {
         return Object.values(this.data.listings).sort((a, b) => b.created - a.created).slice(0, 500).map(l => ({
-            id: l.id, ownerId: l.ownerId, ownerName: l.ownerName, created: l.created, updated: l.updated,
+            id: l.id, ownerId: l.ownerId, ownerName: l.ownerName, created: l.created, updated: l.updated, status: this.statusOf(l),
             title: l.ad && l.ad.title, price: l.ad && l.ad.price, location: l.ad && l.ad.location,
             thumb: (l.ad && (l.ad.thumb || (l.ad.photos && l.ad.photos[0]))) || '', photos: (l.ad && l.ad.photos || []).length,
             phone: l.owner && l.owner.phone || ''
