@@ -144,6 +144,7 @@ test('кабинет хозяина: просмотры (без своих), и�
     const h = createHandlers({ cfg: env.cfg, store: await makeStore(env.cfg), admin: createAdmin({ token: '', dataDir: env.cfg.dataDir, logger: silent }), accounts: env.accounts, listings: env.listings, reviews: env.reviews, stats, favorites: fav, dms: env.dms, limiters: limiters(env.cfg), io: makeIo(), logger: silent });
     const get = (t, id) => { const r = res(); h.listingGet(rq(t, { params: { id } }), r); return r; };
     get(g.token, env.lid); get(g.token, env.lid); get(null, env.lid); get(env.host.token, env.lid);
+    assert.equal(get(null, env.lid).body.listing.views, 2, 'счётчик просмотров приходит в полной карточке');
     const r = res(); h.myStats(rq(env.host.token), r);
     assert.equal(r.code, 200, JSON.stringify(r.body));
     const it = r.body.listings[0];

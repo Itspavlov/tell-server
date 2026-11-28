@@ -1094,7 +1094,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (stats && !lite) {
             if (!viewer || viewer.id !== l.ownerId) stats.view(l.id, viewer ? viewer.id : 'ip:' + ipOf(req));
         }
-        res.json({ ok: true, listing: l });
+        // счётчик просмотров внизу страницы объявления (только в полной версии)
+        res.json({ ok: true, listing: stats && !lite ? { ...l, views: stats.summary(l.id).total } : l });
     }
 
     // куда ведёт уведомление о карточке в «Моих публикациях»: раздел и вкладка (объявления / запросы)
