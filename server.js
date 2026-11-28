@@ -150,10 +150,27 @@ async function start(env = process.env, logger = console) {
     const listingSweep = async () => {
         const r = await listings.sweep();
         const q = (t) => '«' + notifier.cut(t || 'Объявление', 60) + '»';
-        for (const x of r.warn) notifier.notify([x.ownerId], { kind: 'listing', title: 'Объявление скоро пропадёт из ленты', body: q(x.title) + ' уйдёт из ленты через сутки. Опубликуйте его снова, чтобы оно осталось', open: 'profile', tag: 'lst-warn-' + x.id });
-        for (const x of r.expired) notifier.notify([x.ownerId], { kind: 'listing', title: 'Объявление снято с ленты', body: q(x.title) + ' хранится в «Моих публикациях» 90 дней. Нажмите «Опубликовать снова»', open: 'profile', tag: 'lst-exp-' + x.id });
-        for (const x of r.bottom) notifier.notify([x.ownerId], { kind: 'listing', title: 'Объявление внизу ленты', body: q(x.title) + ' опустилось вниз. Поднимите его бесплатно, и оно снова встанет наверх', open: 'profile', tag: 'lst-bottom-' + x.id });
-        for (const x of r.purgeWarn) notifier.notify([x.ownerId], { kind: 'listing', title: 'Объявление удалится через 7 дней', body: q(x.title) + ' хранится в архиве. Опубликуйте его снова, если оно ещё нужно', open: 'profile', tag: 'lst-purge-' + x.id });
+        // у хозяина нескольких объявлений — одно уведомление на всех, а не по штуке на каждое
+        const byOwner = (list) => { const m = new Map(); for (const x of list) { if (!m.has(x.ownerId)) m.set(x.ownerId, []); m.get(x.ownerId).push(x); } return m; };
+        const many = (n, one, few, five) => { const k = n % 100, d = n % 10; return n + ' ' + (k >= 11 && k <= 14 ? five : d === 1 ? one : d >= 2 && d <= 4 ? few : five); };
+        const send = (list, tag, one, plural) => {
+            for (const [ownerId, xs] of byOwner(list)) {
+                if (xs.length === 1) notifier.notify([ownerId], { kind: 'listing', ...one(xs[0]), open: 'profile', tag: tag + xs[0].id });
+                else notifier.notify([ownerId], { kind: 'listing', ...plural(xs), open: 'profile', tag: tag + 'all-' + xs[0].id });
+            }
+        };
+        send(r.warn, 'lst-warn-',
+            (x) => ({ title: 'Объявление скоро пропадёт из ленты', body: q(x.title) + ' уйдёт из ленты через сутки. Опубликуйте его снова, чтобы оно осталось' }),
+            (xs) => ({ title: 'Объявления скоро пропадут из ленты', body: many(xs.length, 'объявление уйдёт', 'объявления уйдут', 'объявлений уйдут') + ' из ленты через сутки. В «Моих публикациях» нажмите «Обновить все»' }));
+        send(r.expired, 'lst-exp-',
+            (x) => ({ title: 'Объявление снято с ленты', body: q(x.title) + ' хранится в «Моих публикациях» 90 дней. Нажмите «Опубликовать снова»' }),
+            (xs) => ({ title: 'Объявления сняты с ленты', body: many(xs.length, 'объявление снято', 'объявления сняты', 'объявлений снято') + ' с ленты, они хранятся в «Моих публикациях» 90 дней. Нажмите «Обновить все»' }));
+        send(r.bottom, 'lst-bottom-',
+            (x) => ({ title: 'Объявление внизу ленты', body: q(x.title) + ' опустилось вниз. Поднимите его бесплатно, и оно снова встанет наверх' }),
+            (xs) => ({ title: 'Объявления внизу ленты', body: 'Несколько ваших объявлений опустились вниз. Нажмите «Обновить все», и они снова встанут наверх' }));
+        send(r.purgeWarn, 'lst-purge-',
+            (x) => ({ title: 'Объявление удалится через 7 дней', body: q(x.title) + ' хранится в архиве. Опубликуйте его снова, если оно ещё нужно' }),
+            (xs) => ({ title: 'Объявления удалятся через 7 дней', body: many(xs.length, 'объявление удалится', 'объявления удалятся', 'объявлений удалятся') + ' из архива. Опубликуйте их снова, если они ещё нужны' }));
         for (const x of r.purged) { await reviews.dropListing(x.id).catch(() => {}); stats.drop(x.id); }
         if (r.expired.length || r.purged.length) io.emit('listing-changed', {});
     };
