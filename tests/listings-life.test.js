@@ -399,7 +399,7 @@ test('варианты: одна цена на всех — без «от»; б�
     assert.equal(b.listing.priceNum, 3000);
 });
 
-test('варианты: больше 10, без имени или цены, чужой формат — отказ; фото не больше двух; id уникальны', async () => {
+test('варианты: больше 10, без имени или цены, чужой формат — отказ; фото не больше восьми на вариант и тридцати на карточку; id уникальны', async () => {
     const { listings } = mk(); await listings.init();
     const many = Array.from({ length: 11 }, (_, i) => UNIT(i + 1, 1000));
     assert.equal((await listings.save(user(1), { ad: AD({ units: many }), profile: {} })).ok, false);
@@ -407,10 +407,12 @@ test('варианты: больше 10, без имени или цены, чу
     assert.equal((await listings.save(user(2), { ad: AD({ units: [UNIT(1, 1000, { name: '' })] }), profile: {} })).ok, false);
     assert.equal((await listings.save(user(2), { ad: AD({ units: [UNIT(1, 0)] }), profile: {} })).ok, false);
     assert.equal((await listings.save(user(2), { ad: AD({ units: 'x' }), profile: {} })).ok, false);
-    const r = await listings.save(user(3), { ad: AD({ units: [UNIT(1, 1000, { id: 'bad', photos: [PNG, PNG, PNG] }), UNIT(2, 1000, { id: 'u1' })] }), profile: {} });
+    const r = await listings.save(user(3), { ad: AD({ units: [UNIT(1, 1000, { id: 'bad', photos: Array(9).fill(PNG) }), UNIT(2, 1000, { id: 'u1' })] }), profile: {} });
     assert.equal(r.ok, true);
-    assert.equal(r.listing.units[0].photos.length, 2);
+    assert.equal(r.listing.units[0].photos.length, 8);
     assert.deepEqual(r.listing.units.map(u => u.id).sort(), ['u1', 'u2'], 'повторы и мусор заменены уникальными');
+    const lots = Array.from({ length: 4 }, (_, i) => UNIT(i + 1, 1000, { photos: Array(8).fill(PNG) }));
+    assert.equal((await listings.save(user(4), { ad: AD({ units: lots }), profile: {} })).ok, false, 'больше 30 фото на карточку — отказ');
 });
 
 test('варианты: поиск по датам видит карточку, пока свободен хоть один вариант', async () => {

@@ -1841,7 +1841,7 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/listings/:id/reviews', express.json({ limit: '4kb' }), h.reviewSave);
     app.post('/api/reviews/:id/reply', express.json({ limit: '2kb' }), h.reviewReply);
     app.delete('/api/reviews/:id', h.reviewDelete);
-    app.post('/api/listings', express.json({ limit: '8mb' }), h.listingSave);
+    app.post('/api/listings', express.json({ limit: '10mb' }), h.listingSave);
     app.post('/api/listings/:id/bump', express.json({ limit: '1kb' }), h.listingBump);
     app.post('/api/listings/mine/refresh', express.json({ limit: '1kb' }), h.listingsRefreshAll);
     app.post('/api/listings/:id/republish', express.json({ limit: '1kb' }), h.listingRepublish);

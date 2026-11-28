@@ -22,7 +22,8 @@ const CATEGORIES = ['apartment', 'house', 'hotel', 'room', 'guest'];
 const MAX_PER_USER = 20;
 const MAX_PHOTOS = 6;
 const MAX_UNITS = 10;        // вариантов (номеров, домиков) в одной карточке: один адрес — одна карточка
-const UNIT_PHOTOS = 2;
+const UNIT_PHOTOS = 8;       // фото одного варианта
+const UNITS_PHOTOS_TOTAL = 30; // и всего фото во всех вариантах карточки (иначе карточка разрастается до десятков мегабайт)
 const UNIT_ID_RE = /^u\d{1,2}$/;
 const HOUR = 3600 * 1000, DAY = 24 * HOUR;
 const PHOTO_BYTES = 350_000;
@@ -83,6 +84,7 @@ function cleanUnits(v) {
             busy: arr(u.busy, 400).filter(d => typeof d === 'string' && DATE_RE.test(d)), photos
         });
     }
+    if (units.reduce((n, u) => n + u.photos.length, 0) > UNITS_PHOTOS_TOTAL) return fail('BAD_LISTING');
     return { ok: true, units };
 }
 
