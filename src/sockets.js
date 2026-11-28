@@ -257,7 +257,7 @@ function createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, li
                 if (!needAuth(ack)) return;
                 if (!rateOk(ack)) return;
                 if (!data || typeof data !== 'object') return reply(ack, fail('BAD_PAYLOAD'));
-                const res = await dms.send(account, data.convId, data.text, data.clientId === undefined ? null : data.clientId, data.video || null, data.voice || null, data.photo || null, data.replyTo || null, data.booking || null);
+                const res = await dms.send(account, data.convId, data.text, data.clientId === undefined ? null : data.clientId, data.video || null, data.voice || null, data.photo || null, data.replyTo || null);
                 if (!res.ok) return reply(ack, res);
                 if (!res.duplicate) {
                     for (const id of new Set(res.recipients)) io.to('user:' + id).emit('dm-message', res.message);
