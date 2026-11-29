@@ -59,8 +59,8 @@ test('чистка по сроку (30 дней) не трогает фото ж
     await s.media.sweep();
     assert.ok(s.media.info(used), 'фото из карточки осталось');
     assert.equal(s.media.info(loose), null);
-    // карточка удалена по сроку хранения: при следующей чистке уходит и её фото
-    s.clock.t += 60 * DAY;
+    // карточка удалена по сроку хранения (7 дней в ленте + 90 дней «Снято»): при следующей чистке уходит и её фото
+    s.clock.t += 70 * DAY;
     await s.requests.sweep();
     await s.media.sweep();
     assert.equal(s.media.info(used), null);

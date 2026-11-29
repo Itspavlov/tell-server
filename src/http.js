@@ -890,6 +890,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     // ---------- запросы арендаторов ----------
     const requestFail = (res, r) => res.status(
         (r.code === 'REQUEST_NOT_FOUND' || r.code === 'LISTING_NOT_FOUND') ? 404 : r.code === 'NOT_OWNER' ? 403 : r.code === 'REQUEST_WAIT' ? 429 :
+        r.code === 'BUMP_WAIT' ? 429 :
         r.code === 'STORE_UNAVAILABLE' ? 503 : (r.code === 'REQUEST_DUPLICATE' || r.code === 'REQUEST_CLOSED' || r.code === 'OFFER_DUPLICATE' || r.code === 'OFFER_MISMATCH') ? 409 : 400
     ).json({ ok: false, code: r.code, message: r.message, wait: r.wait });
     const needUser = (req, res) => {
@@ -1109,6 +1110,28 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (!rl.ok) return limited(res, rl);
         const r = await requests.setNotify(user, req.params.id, !!(req.body && req.body.on));
         if (!r.ok) return requestFail(res, r);
+        res.json({ ok: true, request: r.request });
+    }
+
+    // Карточки «Работы», «Поездок», «Развлечений»: «Поднять» (раз в 24 часа) и «Опубликовать снова» (новые 7 дней)
+    async function requestBump(req, res) {
+        if (!requests) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.requestWrite.hit(user.id);
+        if (!rl.ok) return limited(res, rl);
+        const r = await requests.bump(user, req.params.id);
+        if (!r.ok) return requestFail(res, r);
+        io.emit('request-changed', { id: r.request.id });
+        res.json({ ok: true, request: r.request });
+    }
+    async function requestRepublish(req, res) {
+        if (!requests) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.requestWrite.hit(user.id);
+        if (!rl.ok) return limited(res, rl);
+        const r = await requests.republish(user, req.params.id);
+        if (!r.ok) return requestFail(res, r);
+        io.emit('request-changed', { id: r.request.id });
         res.json({ ok: true, request: r.request });
     }
 
@@ -1468,7 +1491,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     // ---------- услуги в профиле ----------
     const serviceFail = (res, r) => res.status(
         r.code === 'SERVICE_NOT_FOUND' ? 404 : r.code === 'NOT_OWNER' ? 403 : r.code === 'STORE_UNAVAILABLE' || r.code === 'LISTINGS_FULL' ? 503 :
-        r.code === 'BUMP_WAIT' ? 429 : 400
+        r.code === 'BUMP_WAIT' ? 429 : r.code === 'LISTING_ARCHIVED' ? 409 : 400
     ).json({ ok: false, code: r.code, message: r.message, ...(r.wait ? { wait: r.wait } : {}) });
 
     // Рейтинг в профиле у человека один на все его объявления и карточки: показываем его и на карточках услуг
@@ -1498,6 +1521,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const rl = limiters.history.hit(ipOf(req));
         if (!rl.ok) return limited(res, rl);
         const s = services.get(req.params.id, viewerOf(req));
+        if (s && s.status === 'archived' && s.ownerId !== viewerOf(req)) return serviceFail(res, { code: 'SERVICE_NOT_FOUND', message: 'Карточка снята с ленты' });
         if (!s || hiddenFrom('service', s, reports && reports.isHidden('service', s.id) ? viewerOf(req) : null)) return serviceFail(res, { code: 'SERVICE_NOT_FOUND', message: 'Карточка не найдена' });
         res.json({ ok: true, service: withOwnerRating([s])[0] });
     }
@@ -1528,6 +1552,17 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const rl = limiters.serviceWrite.hit(user.id);
         if (!rl.ok) return limited(res, rl);
         const r = await services.bump(user, req.params.id);
+        if (!r.ok) return serviceFail(res, r);
+        res.json({ ok: true, service: r.service });
+    }
+
+    // «Опубликовать снова»: новые 7 дней в ленте
+    async function serviceRepublish(req, res) {
+        if (!services) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.serviceWrite.hit(user.id);
+        if (!rl.ok) return limited(res, rl);
+        const r = await services.republish(user, req.params.id);
         if (!r.ok) return serviceFail(res, r);
         res.json({ ok: true, service: r.service });
     }
@@ -1857,7 +1892,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceDelete, listingBump, listingsMine, listingRepublish, listingsRefreshAll, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceRepublish, serviceDelete, requestBump, requestRepublish, listingBump, listingsMine, listingRepublish, listingsRefreshAll, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
 function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, limiters, io, push, pushStore, notifier, logger }) {
@@ -1990,6 +2025,7 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.get('/api/services/:id', h.serviceGet);
     app.post('/api/services', express.json({ limit: '3mb' }), h.serviceSave);
     app.post('/api/services/:id/bump', express.json({ limit: '1kb' }), h.serviceBump);
+    app.post('/api/services/:id/republish', express.json({ limit: '1kb' }), h.serviceRepublish);
     app.delete('/api/services/:id', h.serviceDelete);
     app.delete('/api/listings/:id', h.listingDelete);
     app.get('/api/notifications', h.inboxList);
@@ -2005,6 +2041,8 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/requests/:id/offers/:oid/reject', express.json({ limit: '1kb' }), h.requestOfferReject);
     app.post('/api/requests', express.json({ limit: '8kb' }), h.requestCreate);
     app.post('/api/requests/:id/notify', express.json({ limit: '1kb' }), h.requestNotify);
+    app.post('/api/requests/:id/bump', express.json({ limit: '1kb' }), h.requestBump);
+    app.post('/api/requests/:id/republish', express.json({ limit: '1kb' }), h.requestRepublish);
     app.post('/api/requests/:id/status', express.json({ limit: '2kb' }), h.requestStatus);
     app.post('/api/requests/:id', express.json({ limit: '8kb' }), h.requestEdit);
     app.delete('/api/requests/:id', h.requestDelete);

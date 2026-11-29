@@ -75,7 +75,7 @@ async function start(env = process.env, logger = console) {
     const reviews = new ReviewStore({ dataDir: cfg.dataDir, accounts, dms, logger });
     await reviews.init();
     listings.reviews = reviews;
-    const services = new ServiceStore({ dataDir: cfg.dataDir, accounts, logger });
+    const services = new ServiceStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger });
     await services.init();
     const dviz = new DvizStore({ dataDir: cfg.dataDir, accounts, services, logger });
     await dviz.init();
@@ -192,6 +192,25 @@ async function start(env = process.env, logger = console) {
     listingSweeper.unref();
     const listingFirst = setTimeout(() => listingSweep().catch(() => {}), 60 * 1000);
     listingFirst.unref();
+    // работа, поездки, развлечения: те же сроки, что у жилья (7 дней в ленте, «Снято» 90 дней). Раз в 10 минут.
+    const cardSweep = async () => {
+        const q = (t) => '«' + notifier.cut(t || 'Карточка', 60) + '»';
+        const say = (list, tag, open, title, body) => { for (const x of list) notifier.notify([x.ownerId], { kind: 'listing', title, body: body(x), open: open(x), tag: tag + x.id }); };
+        const rqOpen = (x) => 'pubs:' + (['work', 'trips'].includes(x.section) ? x.section : 'housing') + ':' + (x.kind === 'offer' ? 'ads' : 'req');
+        const svOpen = () => 'pubs:services';
+        const rq = await requests.lifeDue();
+        const sv = await services.sweep();
+        for (const [r, open] of [[rq, rqOpen], [sv, svOpen]]) {
+            say(r.warn, 'card-warn-', open, 'Карточка скоро пропадёт из ленты', (x) => q(x.title) + ' уйдёт из ленты через сутки. Опубликуйте её снова, чтобы она осталась');
+            say(r.expired, 'card-exp-', open, 'Карточка снята с ленты', (x) => q(x.title) + ' хранится в «Моих публикациях» 90 дней. Нажмите «Опубликовать снова»');
+            say(r.purgeWarn, 'card-purge-', open, 'Карточка удалится через 7 дней', (x) => q(x.title) + ' хранится в архиве. Опубликуйте её снова, если она ещё нужна');
+        }
+        if (rq.expired.length) io.emit('request-changed', {});
+    };
+    const cardSweeper = setInterval(() => cardSweep().catch((e) => logger.error(`cards sweep: ${e.message}`)), 10 * 60 * 1000);
+    cardSweeper.unref();
+    const cardFirst = setTimeout(() => cardSweep().catch(() => {}), 90 * 1000);
+    cardFirst.unref();
     const requestSweeper = setInterval(() => requests.sweep().catch(() => {}), 6 * 3600 * 1000);
     requestSweeper.unref();
     // раз в 10 минут: сообщаем, что у запроса закончился срок

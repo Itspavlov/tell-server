@@ -22,7 +22,7 @@ const SECTIONS = ['housing', 'work', 'trips', 'services'];   // раздел, г
 const KINDS = ['seek', 'offer'];                            // «Ищу» / «Предоставляю» (для жилья «Предоставляю» — обычное объявление)
 const STATUSES = ['active', 'found', 'closed'];   // «истёк» вычисляется по времени
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const DAY = 86400000;
+const DAY = 86400000, HOUR = 3600000;
 const ART_RE = /^a(0[1-9]|[1-6][0-9]|70)$/;                // картинка-иллюстрация вакансии из готовой библиотеки (a01…a70)
 const PAY_PERIODS = ['daily', 'weekly', 'biweekly', 'monthly'];
 const VEHICLES = ['car', 'minivan', 'microbus', 'bus'];   // тип авто в поездках: легковая, минивен, микроавтобус, автобус   // как часто платят: каждый день, раз в неделю, раз в две недели, раз в месяц
@@ -119,17 +119,44 @@ class RequestStore {
 
     async init() {
         const d = await this.file.load({});
-        this.data = { requests: d.requests || {}, lastPost: d.lastPost || {}, offers: d.offers || {} };
-        this.logger.info?.(`Запросы арендаторов: ${Object.keys(this.data.requests).length}`);
+        this.data = { requests: d.requests || {}, lastPost: d.lastPost || {}, offers: d.offers || {}, cardLife: d.cardLife || 0 };
+        const moved = await this._migrateCards();
+        this.logger.info?.(`Запросы арендаторов: ${Object.keys(this.data.requests).length}${moved ? ` (новые сроки карточек: ${moved})` : ''}`);
+    }
+
+    // Одноразово: карточки «Работы», «Поездок» и «Развлечений» перешли на правила жилья (7 дней в ленте).
+    // Те, что были в ленте по прежнему правилу (14 дней), получают полные 7 дней с момента перехода;
+    // уже снятым повторное уведомление «снята с ленты» не шлём.
+    async _migrateCards() {
+        if (this.data.cardLife) return 0;
+        const t = this.now(); let n = 0, touched = 0;
+        for (const r of Object.values(this.data.requests)) {
+            if (!this._isCard(r) || r.status !== 'active' || r.publishedAt) continue;
+            if (t <= r.created + this._ttl()) { r.publishedAt = t; n++; } else r.life = { expired: r.created };
+            touched++;
+        }
+        this.data.cardLife = 1;
+        if (touched) { try { await this.file.save(this.data); } catch (e) { this.logger.error?.(`requests migrate: ${e.code || e.message}`); } }
+        return n;
     }
 
     _ttl() { return (this.limits.requestTtlDays || 14) * DAY; }
-    _status(r) { return r.status === 'active' && this.now() > r.created + this._ttl() ? 'expired' : r.status; }
+    // Карточки разделов «Работа», «Поездки», «Развлечения» живут по правилам жилья: 7 дней в ленте, «Поднять» раз в сутки,
+    // потом «Снято» (видит только автор) 90 дней. Запросы «Хочу снять» в жилье — по-прежнему 14 дней.
+    _isCard(r) { return (r.section || 'housing') !== 'housing'; }
+    _ttlOf(r) { return this._isCard(r) ? (this.limits.listingTtlDays || 7) * DAY : this._ttl(); }
+    _pubAt(r) { return r.publishedAt || r.created; }
+    _expires(r) { return this._pubAt(r) + this._ttlOf(r); }
+    _purgeAt(r) { return this._expires(r) + (this._isCard(r) ? (this.limits.listingArchiveDays || 90) : 60) * DAY; }
+    _bumpWait() { return (this.limits.listingBumpHours || 24) * HOUR; }
+    _top(r) { return Math.max(this._pubAt(r), r.bumpedAt || 0); }          // место в ленте: свежие и поднятые сверху
+    _status(r) { return r.status === 'active' && this.now() > this._expires(r) ? 'expired' : r.status; }
 
     _view(r, viewerId) {
         return {
             id: r.id, ownerId: r.ownerId, ownerName: r.ownerName, created: r.created, updated: r.updated,
-            expires: r.created + this._ttl(), status: this._status(r), mine: viewerId === r.ownerId,
+            expires: this._expires(r), status: this._status(r), mine: viewerId === r.ownerId,
+            publishedAt: this._pubAt(r), top: this._top(r), bumpAt: r.bumpedAt || 0, purgeAt: this._purgeAt(r),
             section: r.section || 'housing', kind: r.kind || 'seek', title: r.title || '', category: r.category, city: r.city, district: r.district, dateFrom: r.dateFrom, dateTo: r.dateTo,
             guests: r.guests, budget: r.budget, negotiable: !!r.negotiable, pets: !!r.pets, text: r.text, notify: r.notify !== false,
             photos: Array.isArray(r.photos) ? r.photos : [],
@@ -156,7 +183,7 @@ class RequestStore {
             .filter(r => !section || (r.section || 'housing') === section)
             .filter(r => !kind || (r.kind || 'seek') === kind)
             .filter(r => !c || (r.city || '').toLowerCase().includes(c))
-            .sort((a, b) => b.created - a.created)       // порядок задаёт время создания; правки не поднимают
+            .sort((a, b) => this._top(b) - this._top(a))       // порядок задаёт время публикации и «Поднять»; правки не поднимают
             .slice(0, Math.min(200, limit))
             .map(r => this._view(r, viewerId));
     }
@@ -218,6 +245,75 @@ class RequestStore {
         try { await this.file.save(this.data); }
         catch (e) { r.status = prev; return fail('STORE_UNAVAILABLE'); }
         return { ok: true, request: this._view(r, user.id) };
+    }
+
+    // «Поднять»: карточка раздела встаёт наверх ленты. Раз в 24 часа, срок в ленте не меняется.
+    async bump(user, id) {
+        const r = typeof id === 'string' ? this.data.requests[id] : null;
+        if (!r) return fail('REQUEST_NOT_FOUND');
+        if (r.ownerId !== user.id) return fail('NOT_OWNER');
+        if (!this._isCard(r)) return fail('BAD_REQUEST');
+        if (this._status(r) !== 'active') return fail('REQUEST_CLOSED', { message: 'Карточка снята с ленты. Опубликуйте её снова' });
+        const t = this.now(), wait = this._bumpWait();
+        if (r.bumpedAt && t - r.bumpedAt < wait) return fail('BUMP_WAIT', { message: 'Поднимать карточку можно раз в 24 часа', wait: Math.ceil((wait - (t - r.bumpedAt)) / 1000) });
+        const prev = r.bumpedAt;
+        r.bumpedAt = t;
+        try { await this.file.save(this.data); }
+        catch (e) { if (prev === undefined) delete r.bumpedAt; else r.bumpedAt = prev; return fail('STORE_UNAVAILABLE'); }
+        return { ok: true, request: this._view(r, user.id) };
+    }
+
+    // «Опубликовать снова»: снятая (или закрытая) карточка возвращается в ленту на новый срок и встаёт наверх.
+    // Дневной лимит не тратится. У карточки, которая ещё в ленте, — не чаще раза в 24 часа.
+    async republish(user, id) {
+        const r = typeof id === 'string' ? this.data.requests[id] : null;
+        if (!r) return fail('REQUEST_NOT_FOUND');
+        if (r.ownerId !== user.id) return fail('NOT_OWNER');
+        if (!this._isCard(r)) return fail('BAD_REQUEST');
+        const t = this.now(), wait = this._bumpWait(), wasActive = this._status(r) === 'active';
+        if (wasActive) {
+            const gap = t - this._top(r);
+            if (gap < wait) return fail('BUMP_WAIT', { message: 'Опубликовать снова можно раз в 24 часа', wait: Math.ceil((wait - gap) / 1000) });
+        } else {
+            const mineActive = Object.values(this.data.requests).filter(x => x.id !== id && x.ownerId === user.id && this._status(x) === 'active');
+            if (mineActive.some(x => x.sig === r.sig)) return fail('REQUEST_DUPLICATE');
+            if (mineActive.length >= (this.limits.maxActiveRequests || 5)) return fail('TOO_MANY_REQUESTS');
+        }
+        const prev = { status: r.status, publishedAt: r.publishedAt, bumpedAt: r.bumpedAt, life: r.life, updated: r.updated };
+        r.status = 'active'; r.publishedAt = t; r.bumpedAt = t; r.updated = t; delete r.life;
+        try { await this.file.save(this.data); }
+        catch (e) {
+            for (const k of Object.keys(prev)) { if (prev[k] === undefined) delete r[k]; else r[k] = prev[k]; }
+            return fail('STORE_UNAVAILABLE');
+        }
+        return { ok: true, request: this._view(r, user.id) };
+    }
+
+    // Сроки карточек разделов: кого предупредить за сутки до снятия, кому сообщить «снята», кого — за 7 дней до удаления.
+    // Каждое уведомление — один раз на срок публикации.
+    async lifeDue() {
+        const t = this.now(), out = { warn: [], expired: [], purgeWarn: [] };
+        const warnBefore = (this.limits.listingWarnHours || 24) * HOUR, purgeWarnBefore = (this.limits.listingPurgeWarnDays || 7) * DAY;
+        const undo = [];
+        const flag = (r, k) => {
+            const n = r.life || (r.life = {});
+            if (n[k] === this._pubAt(r)) return false;
+            undo.push([r, k, n[k]]); n[k] = this._pubAt(r); return true;
+        };
+        for (const r of Object.values(this.data.requests)) {
+            if (!this._isCard(r) || r.status !== 'active') continue;
+            const exp = this._expires(r), purge = this._purgeAt(r);
+            const item = { id: r.id, ownerId: r.ownerId, title: r.title || '', section: r.section, kind: r.kind || 'seek' };
+            if (t > exp) {
+                if (flag(r, 'expired')) out.expired.push(item);
+                if (t >= purge - purgeWarnBefore && t < purge && flag(r, 'purgeWarn')) out.purgeWarn.push(item);
+            } else if (t >= exp - warnBefore && flag(r, 'warn')) out.warn.push(item);
+        }
+        if (undo.length) {
+            try { await this.file.save(this.data); }
+            catch (e) { for (const [r, k, v] of undo) { if (v === undefined) delete r.life[k]; else r.life[k] = v; } return { warn: [], expired: [], purgeWarn: [] }; }
+        }
+        return out;
     }
 
     // Полностью удалить свой запрос (вместе с предложениями к нему)
@@ -284,7 +380,7 @@ class RequestStore {
 
     // Запросы, у которых только что закончился срок: владельцам сообщаем один раз
     async expireDue() {
-        const due = Object.values(this.data.requests).filter(r => this._status(r) === 'expired' && !r.expiredNotified);
+        const due = Object.values(this.data.requests).filter(r => !this._isCard(r) && this._status(r) === 'expired' && !r.expiredNotified);   // у карточек разделов свои уведомления (lifeDue)
         if (!due.length) return [];
         for (const r of due) r.expiredNotified = true;
         try { await this.file.save(this.data); } catch (e) { for (const r of due) delete r.expiredNotified; return []; }
@@ -372,12 +468,12 @@ class RequestStore {
         return false;
     }
 
-    // Старые завершённые запросы удаляются через 60 дней
+    // Старые запросы удаляются через 60 дней после срока, снятые карточки разделов — через 90 дней
     async sweep() {
-        const limit = this.now() - 60 * DAY;
+        const t = this.now(), limit = t - 60 * DAY;
         let n = 0;
         for (const [id, r] of Object.entries(this.data.requests)) {
-            if (r.created + this._ttl() < limit) { delete this.data.requests[id]; n++; }
+            if (this._purgeAt(r) < t) { delete this.data.requests[id]; n++; }
         }
         for (const [oid, o] of Object.entries(this.data.offers)) if (!this.data.requests[o.requestId]) { delete this.data.offers[oid]; n++; }
         for (const [uid, ts] of Object.entries(this.data.lastPost)) if (ts < limit) delete this.data.lastPost[uid];

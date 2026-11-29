@@ -53,7 +53,7 @@ class FavoriteStore {
 
     // Избранные готовые услуги (в том же порядке, удалённые отбрасываются)
     listServices(userId, services, viewerId = null) {
-        return this.ids(userId).filter(id => id.startsWith('s_')).map(id => services.light(id, viewerId)).filter(Boolean);
+        return this.ids(userId).filter(id => id.startsWith('s_')).map(id => services.light(id, viewerId)).filter(s => s && s.status !== 'archived');   // снятые с ленты карточки в избранном не показываются
     }
 }
 

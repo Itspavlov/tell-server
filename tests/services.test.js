@@ -70,7 +70,7 @@ test('услуга: видят все, менять может только ав
     await store.close();
 });
 
-test('поднятие услуги и объявления: раз в 6 часов, только хозяин', async () => {
+test('поднятие услуги и объявления: раз в 24 часа, только хозяин', async () => {
     const { services, listings, clock, reg, store } = await setup();
     const a = await reg('Анна', true), b = await reg('Борис');
     const s = (await services.save(a, SV())).service;
@@ -83,6 +83,8 @@ test('поднятие услуги и объявления: раз в 6 час�
     const w = await services.bump(a, s.id);
     assert.equal(w.code, 'BUMP_WAIT'); assert.ok(w.wait > 0);
     clock.t += 7 * 3600_000;
+    assert.equal((await services.bump(a, s.id)).code, 'BUMP_WAIT');                    // 6 часов прошло — ещё рано
+    clock.t += 18 * 3600_000;
     assert.equal((await services.bump(a, s.id)).ok, true);
     // объявление жилья
     const l = await listings.save(a, { ad: { type: 'rent', title: 'Студия', priceNum: 3000, price: '3 000', location: 'Анапа', description: 'x', photos: [PNG], thumb: PNG }, profile: {} });

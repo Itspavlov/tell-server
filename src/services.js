@@ -4,7 +4,8 @@
 //  • карточку создаёт вошедший пользователь, у неё до 4 фото, цена и описание;
 //  • её видят все: в профиле автора и в разделе «Развлечения»;
 //  • менять, поднимать и удалять может автор, удалить любую — модератор;
-//  • поднять (опубликовать заново) можно раз в 6 часов: карточка встаёт наверх ленты.
+//  • как у жилья: карточка 7 дней в ленте, потом «Снято» (видит только автор) 90 дней и удаляется;
+//  • «Поднять» раз в 24 часа: карточка встаёт наверх; «Опубликовать снова» даёт новые 7 дней.
 // Фото хранятся в services.json как у объявлений (проверка по содержимому, лимиты размера).
 // ============================================
 const crypto = require('crypto');
@@ -14,7 +15,7 @@ const { normalizeText, validateImage, fail } = require('./validate');
 
 const MAX_PER_USER = 10, MAX_PHOTOS = 4, PHOTO_BYTES = 350_000, THUMB_BYTES = 80_000, THUMBW_BYTES = 60_000, MAP_PHOTO_BYTES = 70_000;
 const MAX_BYTES = 80 * 1048576;                       // общий потолок services.json
-const BUMP_COOLDOWN_MS = 6 * 3600 * 1000;
+const HOUR = 3600 * 1000, DAY = 24 * HOUR;
 const TAGS = ['sea', 'tours', 'active', 'kids', 'show', 'food', 'other'];   // морские прогулки, экскурсии, активный отдых, детям, шоу и вечера, еда
 const UNITS = ['', 'за человека', 'за час', 'за день', 'за билет', 'за лодку / группу', 'за порцию', 'средний чек'];
 
@@ -79,7 +80,8 @@ function cleanService(raw) {
 }
 
 class ServiceStore {
-    constructor({ dataDir, accounts, now = Date.now, logger = console, fsImpl }) {
+    constructor({ dataDir, accounts, limits = {}, now = Date.now, logger = console, fsImpl }) {
+        this.limits = limits || {};
         this.file = new JsonFile({ file: path.join(dataDir, 'services.json'), fsImpl });
         this.accounts = accounts; this.now = now; this.logger = logger;
         this.data = { items: {} };
@@ -89,15 +91,29 @@ class ServiceStore {
     async init() {
         const d = await this.file.load({});
         this.data = { items: d.items || {} };
+        // Переход на сроки: карточкам без даты публикации даём полные 7 дней с этого момента
+        const t = this.now(); let moved = 0;
+        for (const s of Object.values(this.data.items)) if (!s.publishedAt) { s.publishedAt = t; moved++; }
+        if (moved) { try { await this.file.save(this.data); } catch (e) { this.logger.error?.(`services migrate: ${e.code || e.message}`); } }
         this.bytes = JSON.stringify(this.data).length;
         this.logger.info?.(`Развлечения: ${Object.keys(this.data.items).length}, ${(this.bytes / 1048576).toFixed(1)} МБ`);
     }
+
+    // Сроки (как у жилья)
+    _ttl() { return (this.limits.listingTtlDays || 7) * DAY; }
+    _bumpWait() { return (this.limits.listingBumpHours || 24) * HOUR; }
+    _pubAt(s) { return s.publishedAt || s.created; }
+    _expires(s) { return this._pubAt(s) + this._ttl(); }
+    _purgeAt(s) { return this._expires(s) + (this.limits.listingArchiveDays || 90) * DAY; }
+    statusOf(s) { return this.now() >= this._expires(s) ? 'archived' : 'active'; }     // archived — «Снято»: видит только автор
+    isActive(id) { const s = typeof id === 'string' ? this.data.items[id] : null; return !!s && this.statusOf(s) === 'active'; }
 
     _view(s, full, viewerId = null) {
         const u = this.accounts.byId(s.ownerId);
         return {
             id: s.id, ownerId: s.ownerId, ownerName: u ? u.name : s.ownerName, verified: !!(u && u.verifs && u.verifs.services),
-            created: s.created, updated: s.updated, title: s.title, text: full ? s.text : s.text.slice(0, 140), city: s.city,
+            created: s.created, updated: s.updated, status: this.statusOf(s), publishedAt: this._pubAt(s), expires: this._expires(s), purgeAt: this._purgeAt(s), bumpAt: s.bumpedAt || 0,
+            title: s.title, text: full ? s.text : s.text.slice(0, 140), city: s.city,
             tag: s.tag, unit: s.unit, price: s.price, thumb: s.thumb || '', thumbW: s.thumbW || '', photoCount: s.photos.length,
             place: s.place || '', coords: s.coords || null, hasMapPhoto: !!s.mapPhoto,
             // телефон видят все, если автор его не скрыл; сам автор видит всегда (чтобы изменить)
@@ -106,9 +122,12 @@ class ServiceStore {
         };
     }
 
-    // Лента: свежие сверху. owner — карточки одного человека
+    // Лента: свежие сверху, только карточки в ленте. owner — карточки одного человека;
+    // свои снятые карточки автор видит (в «Моих публикациях»), остальные — нет
     list({ ownerId = '', limit = 60, viewerId = null } = {}) {
+        const own = !!ownerId && ownerId === viewerId;
         return Object.values(this.data.items).filter(s => !ownerId || s.ownerId === ownerId)
+            .filter(s => own || this.statusOf(s) === 'active')
             .sort((a, b) => b.updated - a.updated).slice(0, limit).map(s => this._view(s, false, viewerId));
     }
     light(id, viewerId = null) { const s = typeof id === 'string' ? this.data.items[id] : null; return s ? this._view(s, false, viewerId) : null; }
@@ -127,7 +146,7 @@ class ServiceStore {
         const added = JSON.stringify(c.value).length - (prev ? JSON.stringify(prev).length : 0);
         if (this.bytes + added > MAX_BYTES) return fail('LISTINGS_FULL');
         const t = this.now();
-        if (!s) { s = { id: 's_' + crypto.randomBytes(8).toString('hex'), ownerId: user.id, ownerName: user.name, created: t }; this.data.items[s.id] = s; }
+        if (!s) { s = { id: 's_' + crypto.randomBytes(8).toString('hex'), ownerId: user.id, ownerName: user.name, created: t, publishedAt: t }; this.data.items[s.id] = s; }
         Object.assign(s, c.value); s.updated = t; s.ownerName = user.name;
         const oldBytes = this.bytes; this.bytes += added;
         try { await this.file.save(this.data); }
@@ -140,18 +159,62 @@ class ServiceStore {
         return { ok: true, service: this._view(s, true, user.id), created: !prev };
     }
 
-    // «Опубликовать заново»: карточка встаёт наверх ленты без правок
+    // «Поднять»: карточка встаёт наверх ленты без правок. Раз в 24 часа, срок в ленте не меняется.
     async bump(user, id) {
         const s = typeof id === 'string' ? this.data.items[id] : null;
         if (!s) return fail('SERVICE_NOT_FOUND');
         if (s.ownerId !== user.id) return fail('NOT_OWNER');
-        const t = this.now();
-        if (s.bumpedAt && t - s.bumpedAt < BUMP_COOLDOWN_MS) return fail('BUMP_WAIT', { wait: Math.ceil((BUMP_COOLDOWN_MS - (t - s.bumpedAt)) / 1000) });
+        if (this.statusOf(s) !== 'active') return fail('LISTING_ARCHIVED', { message: 'Карточка снята с ленты. Опубликуйте её снова' });
+        const t = this.now(), wait = this._bumpWait();
+        if (s.bumpedAt && t - s.bumpedAt < wait) return fail('BUMP_WAIT', { message: 'Поднимать карточку можно раз в 24 часа', wait: Math.ceil((wait - (t - s.bumpedAt)) / 1000) });
         const prev = { updated: s.updated, bumpedAt: s.bumpedAt };
         s.updated = t; s.bumpedAt = t;
         try { await this.file.save(this.data); }
         catch (e) { s.updated = prev.updated; if (prev.bumpedAt === undefined) delete s.bumpedAt; else s.bumpedAt = prev.bumpedAt; return fail('STORE_UNAVAILABLE'); }
-        return { ok: true, service: this._view(s, false) };
+        return { ok: true, service: this._view(s, false, user.id) };
+    }
+
+    // «Опубликовать снова»: новые 7 дней в ленте и место наверху. У карточки, которая ещё в ленте, — не чаще раза в 24 часа.
+    async republish(user, id) {
+        const s = typeof id === 'string' ? this.data.items[id] : null;
+        if (!s) return fail('SERVICE_NOT_FOUND');
+        if (s.ownerId !== user.id) return fail('NOT_OWNER');
+        const t = this.now(), wait = this._bumpWait();
+        if (this.statusOf(s) === 'active') {
+            const gap = t - Math.max(this._pubAt(s), s.bumpedAt || 0);
+            if (gap < wait) return fail('BUMP_WAIT', { message: 'Опубликовать снова можно раз в 24 часа', wait: Math.ceil((wait - gap) / 1000) });
+        }
+        const prev = { publishedAt: s.publishedAt, updated: s.updated, bumpedAt: s.bumpedAt, life: s.life };
+        s.publishedAt = t; s.updated = t; s.bumpedAt = t; delete s.life;
+        try { await this.file.save(this.data); }
+        catch (e) {
+            for (const k of Object.keys(prev)) { if (prev[k] === undefined) delete s[k]; else s[k] = prev[k]; }
+            return fail('STORE_UNAVAILABLE');
+        }
+        return { ok: true, service: this._view(s, false, user.id) };
+    }
+
+    // Раз в 10 минут: кого предупредить за сутки до снятия, кому сообщить «снята», кого — за 7 дней до удаления; старый архив удаляется.
+    async sweep() {
+        const t = this.now(), out = { warn: [], expired: [], purgeWarn: [], purged: [] };
+        const warnBefore = (this.limits.listingWarnHours || 24) * HOUR, purgeWarnBefore = (this.limits.listingPurgeWarnDays || 7) * DAY;
+        let dirty = false;
+        const flag = (s, k) => { const n = s.life || (s.life = {}); if (n[k] === this._pubAt(s)) return false; n[k] = this._pubAt(s); dirty = true; return true; };
+        for (const s of Object.values(this.data.items)) {
+            const exp = this._expires(s), purge = this._purgeAt(s), item = { id: s.id, ownerId: s.ownerId, title: s.title };
+            if (t >= purge) { out.purged.push(item); continue; }
+            if (t >= exp) {
+                if (flag(s, 'expired')) out.expired.push(item);
+                if (t >= purge - purgeWarnBefore && flag(s, 'purgeWarn')) out.purgeWarn.push(item);
+            } else if (t >= exp - warnBefore && flag(s, 'warn')) out.warn.push(item);
+        }
+        for (const x of out.purged) { delete this.data.items[x.id]; dirty = true; }
+        if (dirty) {
+            try { await this.file.save(this.data); }
+            catch (e) { this.logger.error?.(`services sweep: ${e.code || e.message}`); return { warn: [], expired: [], purgeWarn: [], purged: [] }; }
+            if (out.purged.length) this.bytes = JSON.stringify(this.data).length;
+        }
+        return out;
     }
 
     async remove(user, id, { admin = false } = {}) {
