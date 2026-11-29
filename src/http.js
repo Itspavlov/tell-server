@@ -11,7 +11,7 @@ const { fail } = require('./validate');
 const { nameKey } = require('./accounts');
 const { cleanFilter, matches: matchesFilter } = require('./searches');
 
-function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
+function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
     const ipOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
 
     function limited(res, r) {
@@ -244,6 +244,74 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({ ok: true, already: !!r.already });
     }
 
+    // ---------- проверка по фото: номер аккаунта на листке ----------
+    // Человек пишет свой номер (5 цифр) на листке и фотографирует его на фоне жилья, машины или того, что предлагает.
+    // Решение принимает модератор: в Telegram или в панели. После решения фото удаляется.
+    const VKINDS = ['housing', 'trips', 'services'];
+    const VKIND_OK = { housing: 'Вы проверенный хозяин', trips: 'Вы проверенный водитель', services: 'Ваши развлечения проверены' };
+    const VKIND_BG = { housing: 'жилья, которое сдаёте', trips: 'вашего автомобиля', services: 'того, что вы предлагаете' };
+    async function verifyStatus(req, res) {
+        if (!accounts || !verify) return res.status(404).json({ error: 'Not found' });
+        const u = accounts.authenticate(bearer(req));
+        if (!u) return res.status(401).json({ ok: false, code: 'AUTH_REQUIRED' });
+        const code = await accounts.ensureCode(u.id);
+        if (!code) return res.status(503).json({ ok: false, code: 'STORE_UNAVAILABLE', message: 'Попробуйте позже' });
+        res.json({ ok: true, code, verifs: u.verifs, requests: verify.status(u.id) });
+    }
+    async function verifySubmit(req, res) {
+        if (!accounts || !verify) return res.status(404).json({ error: 'Not found' });
+        const u = accounts.authenticate(bearer(req));
+        if (!u) return res.status(401).json({ ok: false, code: 'AUTH_REQUIRED' });
+        const rl = limiters.verifyRequest.hit(u.id);
+        if (!rl.ok) return limited(res, rl);
+        const b = req.body && typeof req.body === 'object' ? req.body : {};
+        if (!VKINDS.includes(b.kind)) return res.status(400).json({ ok: false, code: 'BAD_PAYLOAD', message: 'Выберите, что проверяем: жильё, поездки или развлечения' });
+        if (accounts.verifiedOf(u.id, b.kind)) return res.json({ ok: true, already: true, requests: verify.status(u.id) });
+        const code = await accounts.ensureCode(u.id);
+        if (!code) return res.status(503).json({ ok: false, code: 'STORE_UNAVAILABLE', message: 'Попробуйте позже' });
+        const r = await verify.submit(u.id, b.kind, b.photo);
+        if (!r.ok) return res.status(r.code === 'STORE_UNAVAILABLE' || r.code === 'STORE_FULL' ? 503 : 400).json(r);
+        res.json({ ok: true, requests: verify.status(u.id) });
+        if (telegram && telegram.enabled()) {
+            try {
+                const sent = await telegram.notifyVerify({ userId: u.id, name: u.name, code, kind: b.kind, photo: b.photo });
+                const mid = sent && sent.ok && sent.result && sent.result.message_id;
+                if (Number.isInteger(mid)) await verify.attachMessage(u.id, b.kind, mid);
+            } catch (e) { logger.warn?.(`verify telegram: ${e && e.message}`); }
+        }
+    }
+    // Общее решение по заявке (из панели и из Telegram): статус, удаление фото, уведомление человеку
+    async function verifyDecide(userId, kind, approved) {
+        const who = accounts.byId(userId);
+        if (!who) return { ok: false, code: 'NO_USER' };
+        if (approved && !(await accounts.setVerified(who.key, true, kind))) return { ok: false, code: 'STORE_UNAVAILABLE' };
+        let tg = 0;
+        if (verify) { const r = await verify.resolve(userId, kind, approved); if (r.ok && r.tg) tg = r.tg; }
+        if (tg && telegram && telegram.enabled()) telegram.removeMessage(tg).catch(() => {});
+        if (notifier) notifier.notify([userId], approved
+            ? { kind: 'verify', title: VKIND_OK[kind], body: 'Рядом с вашими публикациями появится значок «Проверен»: вам будут больше доверять', open: 'verify', tag: 'verify-' + kind }
+            : { kind: 'verify', title: 'Проверка не пройдена', body: 'На фото должен быть хорошо виден листок с номером вашего аккаунта на фоне ' + VKIND_BG[kind] + '. Пришлите новое фото', open: 'verify', tag: 'verify-no-' + kind });
+        return { ok: true, name: who.name };
+    }
+    async function tgVerify(cq, act, kind, userId) {
+        if (!verify || !accounts || !verify.photo(userId, kind)) { await telegram.answer(cq.id, 'Уже разобрано'); await telegram.finish(cq.message, '— уже разобрано'); return; }
+        const approved = act === 'vok';
+        const r = await verifyDecide(userId, kind, approved);
+        if (!r.ok) { await telegram.answer(cq.id, 'Не удалось'); return; }
+        if (admin && admin.audit) await admin.audit('tg_' + act, { kind, target: trunc(r.name, 40) });
+        const note = (approved ? '✅ Подтверждён: ' : '❌ Отклонён: ') + r.name + ' (' + ({ housing: 'жильё', trips: 'поездки', services: 'развлечения' })[kind] + ')';
+        await telegram.answer(cq.id, approved ? 'Подтверждён' : 'Отклонён');
+        await telegram.say(note.replace(/[&<>]/g, ''));
+    }
+    async function adminVerifyPhoto(req, res) {
+        if (!accounts || !verify) return res.status(404).json({ error: 'Not found' });
+        const id = String((req.query && req.query.id) || ''), kind = String((req.query && req.query.kind) || '');
+        if (!(await requireAdmin(req, res, 'verify_photo', { target: trunc(id, 40) }))) return;
+        const photo = VKINDS.includes(kind) ? verify.photo(id, kind) : '';
+        if (!photo) return res.status(404).json({ ok: false, code: 'NO_REQUEST' });
+        res.json({ ok: true, photo });
+    }
+
     async function adminVerify(req, res) {
         if (!accounts) return res.status(404).json({ error: 'Not found' });
         const b = req.body && typeof req.body === 'object' ? req.body : {};
@@ -257,6 +325,10 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (!ok) return res.status(404).json({ ok: false, code: 'NO_USER' });
         await admin.audit('verify', { target: b.name.slice(0, 40), verified: b.verified, kind, ip: ipOf(req) });
         const who = accounts.findByKey(nameKey(b.name));
+        if (verify && who && b.verified) {          // заявка с фото закрыта: фото удаляется с сервера и из чата модератора
+            const vr = await verify.resolve(who.id, kind, true);
+            if (vr.ok && vr.tg && telegram && telegram.enabled()) telegram.removeMessage(vr.tg).catch(() => {});
+        }
         const KIND_TITLE = { housing: 'Вы проверенный хозяин', trips: 'Вы проверенный водитель', services: 'Ваши развлечения проверены' };
         if (notifier && who && b.verified) notifier.notify([who.id], { kind: 'verify', title: KIND_TITLE[kind], body: 'Рядом с вашими публикациями появится значок «Проверен»: вам будут больше доверять', open: 'verify', tag: 'verify-' + kind });
         res.json({ ok: true });
@@ -265,7 +337,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     async function adminVerifyRequests(req, res) {
         if (!accounts) return res.status(404).json({ error: 'Not found' });
         if (!(await requireAdmin(req, res, 'verify_requests', {}))) return;
-        res.json({ ok: true, requests: accounts.listVerifyRequests() });
+        const photos = verify ? verify.list().map(x => { const w = accounts.byId(x.userId); return w ? { id: x.userId, name: w.name, code: accounts.codeOf(x.userId), kind: x.kind, time: x.time } : null; }).filter(Boolean) : [];
+        res.json({ ok: true, requests: accounts.listVerifyRequests(), photos });
     }
 
     // ---------- модерация (панель /admin) ----------
@@ -342,6 +415,14 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         if (!(await requireAdmin(req, res, 'verify_reject', { target: trunc(b.name, 40) }))) return;
         if (typeof b.name !== 'string') return res.status(400).json({ ok: false, code: 'BAD_PAYLOAD' });
+        if (b.kind !== undefined) {                 // отказ по заявке с фото: фото удаляется, человек получает уведомление
+            const who = accounts.findByKey(nameKey(b.name));
+            if (!verify || !who || !['housing', 'trips', 'services'].includes(b.kind) || !verify.photo(who.id, b.kind)) return res.status(404).json({ ok: false, code: 'NO_REQUEST' });
+            const r = await verifyDecide(who.id, b.kind, false);
+            if (!r.ok) return res.status(503).json({ ok: false, code: r.code });
+            await admin.audit('verify_reject', { target: trunc(b.name, 40), kind: b.kind, ip: ipOf(req) });
+            return res.json({ ok: true });
+        }
         if (!(await accounts.rejectVerification(nameKey(b.name)))) return res.status(404).json({ ok: false, code: 'NO_REQUEST' });
         await admin.audit('verify_reject', { target: trunc(b.name, 40), ip: ipOf(req) });
         res.json({ ok: true });
@@ -442,7 +523,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
                 ['dms', () => dms && dms.eraseUser(u)],
                 ['groups', () => groups && groups.eraseUser(u.id)],
                 ['reactions', () => adReacts && adReacts.eraseUser(u.id)],
-                ['reports', () => reports && reports.eraseUser(u.id)]
+                ['reports', () => reports && reports.eraseUser(u.id)],
+                ['verify', () => verify && verify.eraseUser(u.id)]
             ];
             for (const [name, fn] of steps) { const r = fn(); if (r) done[name] = await r; }
             const r = await accounts.removeUser(u.id);
@@ -632,7 +714,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             if (notifier && ownerId) {
                 const rq = kind === 'request' && requests ? requests.data.requests[id] : null;
                 const where = kind === 'listing' ? 'listing:' + id : kind === 'service' ? 'service:' + id : pubsOpen(rq && rq.section, rq && rq.kind);
-                notifier.notify([ownerId], { kind: 'listing', title: 'Ваша карточка одобрена', body: 'Пройдите верификацию проверенного пользователя, и для вас публикация будет моментальной.', open: where, tag: 'hold-ok-' + id });
+                notifier.notify([ownerId], { kind: 'listing', title: 'Ваша карточка одобрена', body: 'Пройдите верификацию в профиле, и ваши карточки будут публиковаться сразу.', open: where, tag: 'hold-ok-' + id });
             }
             if (kind === 'listing') io.emit('listing-changed', { id });
             if (kind === 'request') io.emit('request-changed', { id });
@@ -672,6 +754,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             if (!cq || typeof cq.data !== 'string') return;
             if (String(cq.from && cq.from.id) !== telegram.chatId()) { await telegram.answer(cq.id, 'Нет доступа'); return; }
             const parts = cq.data.split(':');
+            if (parts[0] === 'vok' || parts[0] === 'vno') { await tgVerify(cq, parts[0], parts[1] === 't' ? 'trips' : parts[1] === 's' ? 'services' : 'housing', String(parts[2] || '')); return; }
             if (parts[0] === 'hok' || parts[0] === 'hno' || parts[0] === 'hban') { await tgHold(cq, parts[0], parts[1] === 's' ? 'service' : parts[1] === 'r' ? 'request' : 'listing', parts[2]); return; }
             const [act, id] = parts;
             const rep = reports.data.items.find(x => x.id === id);
@@ -1100,7 +1183,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
 
     // куда ведёт уведомление о карточке в «Моих публикациях»: раздел и вкладка (объявления / запросы)
     const pubsOpen = (section, kind) => 'pubs:' + (['housing', 'work', 'trips'].includes(section) ? section : 'housing') + ':' + (section === 'housing' ? (kind === 'offer' ? 'ads' : 'req') : (kind === 'offer' ? 'ads' : 'req'));
-    const HOLD_MSG = 'Спасибо! Карточка на проверке у модератора, после одобрения её увидят все. Пройдите верификацию проверенного пользователя, и публикация будет моментальной.';
+    const HOLD_MSG = 'Спасибо! Карточка на проверке у модератора, после одобрения её увидят все. Пройдите верификацию в профиле, и ваши карточки будут публиковаться сразу.';
     // Первая карточка автора без проверки («Проверенный» или уже одобренный автор публикует сразу).
     // Работает только если подключён Telegram, иначе одобрить было бы негде.
     async function holdForReview(kind, id, user, info) {
@@ -1768,15 +1851,15 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceDelete, listingBump, listingsMine, listingRepublish, listingsRefreshAll, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceDelete, listingBump, listingsMine, listingRepublish, listingsRefreshAll, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
-function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, limiters, io, push, pushStore, notifier, logger }) {
+function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, limiters, io, push, pushStore, notifier, logger }) {
     const app = express();
     if (cfg.trustProxy) app.set('trust proxy', 1);
     app.disable('x-powered-by');
 
-    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, dviz, afisha, site, stats, searches, media, dms, weather, invites, groups, adReacts, reports, mailer, geocoder, telegram, limiters, io, push, pushStore, notifier, logger });
+    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, dviz, afisha, site, stats, searches, media, dms, weather, invites, groups, adReacts, reports, mailer, geocoder, telegram, verify, limiters, io, push, pushStore, notifier, logger });
     app.use(cors({
         origin: (origin, cb) => cb(null, !origin || isOriginAllowed(origin, cfg)),
         methods: ['GET', 'POST', 'DELETE'],
@@ -1805,6 +1888,7 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/admin/verify', h.adminVerify);
     app.post('/api/admin/verify-reject', h.adminVerifyReject);
     app.get('/api/admin/verify-requests', h.adminVerifyRequests);
+    app.get('/api/admin/verify-photo', h.adminVerifyPhoto);
     app.get('/api/admin/overview', h.adminOverview);
     app.get('/api/admin/messages/:room', h.adminMessages);
     app.delete('/api/admin/messages/:room/:id', h.adminDeleteMessage);
@@ -1835,6 +1919,8 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/admin/weather/refresh', h.adminWeatherRefresh);
     app.get('/api/admin/reports', h.adminReports);
     app.post('/api/admin/reports/:id/close', h.adminReportClose);
+    app.get('/api/verify', h.verifyStatus);
+    app.post('/api/verify', express.json({ limit: '700kb' }), h.verifySubmit);
     app.use('/api/auth', express.json({ limit: '2kb' }));
     app.post('/api/auth/register', h.register);
     app.post('/api/auth/login', h.login);

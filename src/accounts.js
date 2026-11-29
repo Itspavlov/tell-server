@@ -69,7 +69,8 @@ class AccountStore {
     async init() {
         const d = await this.file.load({ users: {}, sessions: {} });
         this.data = { users: d.users || {}, sessions: d.sessions || {} };
-        for (const u of Object.values(this.data.users)) { this.byKey.set(u.key, u); if (u.email) this.byEmail.set(u.email, u.id); }
+        this.codes = new Set();
+        for (const u of Object.values(this.data.users)) { this.byKey.set(u.key, u); if (u.email) this.byEmail.set(u.email, u.id); if (u.code) this.codes.add(u.code); }
         this.dummy = { salt: crypto.randomBytes(16).toString('hex') };
         this.logger.info?.(`Аккаунты: ${this.byKey.size}`);
     }
@@ -80,6 +81,25 @@ class AccountStore {
     findByKey(key) { const u = this.byKey.get(key); return u ? this._public(u) : null; }
     byId(id) { const u = this.data.users[id]; return u ? this._public(u) : null; }
     isNameTaken(key) { return this.byKey.has(key); }
+
+    // Номер аккаунта: 5 цифр, один на человека. Его пишут на листке для проверки по фото.
+    // Новым аккаунтам выдаётся при регистрации, прежним — при первом обращении.
+    _freeCode() {
+        if (!this.codes) this.codes = new Set();
+        for (let i = 0; i < 500; i++) { const c = String(crypto.randomInt(10000, 100000)); if (!this.codes.has(c)) return c; }
+        return '';
+    }
+    codeOf(id) { const u = this.data.users[id]; return u && u.code ? u.code : ''; }
+    async ensureCode(id) {
+        const u = this.data.users[id];
+        if (!u) return '';
+        if (u.code) return u.code;
+        const code = this._freeCode();
+        if (!code) return '';
+        u.code = code; this.codes.add(code);
+        try { await this.file.save(this.data); } catch (e) { delete u.code; this.codes.delete(code); return ''; }
+        return code;
+    }
 
     // Проверен ли человек для раздела: жильё, поездки, развлечения (у «работы» проверки нет)
     verifiedOf(id, section) {
@@ -181,12 +201,15 @@ class AccountStore {
 
         const recoveryCode = newRecoveryCode();
         const user = { id: 'u_' + crypto.randomBytes(8).toString('hex'), name: n.value, key, salt, hash, createdAt: this.now(), recovery: mkRecovery(recoveryCode) };
+        const code = this._freeCode();
+        if (code) { user.code = code; this.codes.add(code); }
         this.data.users[user.id] = user;
         this.byKey.set(key, user);
         const token = await this._newSession(user.id);
         try { await this.file.save(this.data); }
         catch (e) {
             delete this.data.users[user.id]; this.byKey.delete(key); delete this.data.sessions[sha(token)];
+            if (code) this.codes.delete(code);
             this.logger.error?.(`Аккаунт не сохранён: ${e.code || e.message}`);
             return fail('SERVER_ERROR');
         }
@@ -280,9 +303,9 @@ class AccountStore {
     listUsers(query) {
         const q = String(query || '').trim().toLowerCase();
         return Object.values(this.data.users)
-            .filter(u => !q || u.name.toLowerCase().includes(q))
+            .filter(u => !q || u.name.toLowerCase().includes(q) || (u.code && u.code === q))
             .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 200)
-            .map(u => ({ id: u.id, name: u.name, verified: !!u.verified, verifs: this._verifs(u), banned: !!u.banned, created: u.createdAt || 0,
+            .map(u => ({ id: u.id, name: u.name, code: u.code || '', verified: !!u.verified, verifs: this._verifs(u), banned: !!u.banned, created: u.createdAt || 0,
                          request: u.verifyRequest ? { note: u.verifyRequest.note, time: u.verifyRequest.time } : null }));
     }
 
@@ -358,12 +381,14 @@ AccountStore.prototype.removeUser = async function (userId) {
     if (!u) return { ok: true, already: true };
     const prevSessions = { ...this.data.sessions };
     delete this.data.users[userId]; this.byKey.delete(u.key);
+    if (u.code && this.codes) this.codes.delete(u.code);
     if (u.email && this.byEmail.get(u.email) === userId) this.byEmail.delete(u.email);
     this.mailPending.delete(userId); this.resets.delete(userId);
     for (const [h, s] of Object.entries(this.data.sessions)) if (s.userId === userId) delete this.data.sessions[h];
     try { await this.file.save(this.data); }
     catch (e) {
         this.data.users[userId] = u; this.byKey.set(u.key, u); this.data.sessions = prevSessions;
+        if (u.code && this.codes) this.codes.add(u.code);
         if (u.email) this.byEmail.set(u.email, userId);
         this.logger.error?.(`removeUser: ${e.code || e.message}`);
         return fail('SERVER_ERROR');

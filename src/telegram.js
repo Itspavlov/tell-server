@@ -125,6 +125,22 @@ function createTelegram({ token = '', chatId = '', secret = '', fetchImpl = (typ
             await sendVariants();
             return sent;
         },
+        // Заявка на проверку: фото листка с номером аккаунта и кнопки «Подтвердить / Отклонить»
+        async notifyVerify(v) {
+            if (!on) return null;
+            const what = { housing: 'жильё (хозяин)', trips: 'поездки (водитель)', services: 'развлечения (организатор)' }[v.kind] || v.kind;
+            const text = `🪪 <b>Заявка на проверку: ${esc(what)}</b>\nАккаунт: ${esc(v.name)}\nНомер на листке должен быть: <b>${esc(v.code)}</b>\nСверьте номер и фон. После решения фото удалится с сервера и из этого чата.`;
+            const k = v.kind === 'trips' ? 't' : v.kind === 'services' ? 's' : 'h';
+            const reply_markup = { inline_keyboard: [[{ text: '✅ Подтвердить', callback_data: `vok:${k}:${v.userId}` }, { text: '❌ Отклонить', callback_data: `vno:${k}:${v.userId}` }]] };
+            if (v.photo) {
+                const r = await callPhoto({ chat_id: String(chatId), caption: text, parse_mode: 'HTML', reply_markup }, v.photo);
+                if (r && r.ok) return r;
+            }
+            return call('sendMessage', { chat_id: chatId, text: text + '\n(фото не отправилось, посмотрите в админке)', parse_mode: 'HTML', reply_markup });
+        },
+        // Убрать сообщение из чата модератора (фото для проверки не должно оставаться после решения)
+        removeMessage(messageId) { return messageId ? call('deleteMessage', { chat_id: chatId, message_id: messageId }) : Promise.resolve(null); },
+        say(text) { return call('sendMessage', { chat_id: chatId, text: String(text || '').slice(0, 3500), parse_mode: 'HTML', disable_web_page_preview: true }); },
         answer(id, text) { return call('answerCallbackQuery', { callback_query_id: id, text: String(text || '').slice(0, 190) }); },
         finish(msg, note) {
             if (!msg) return Promise.resolve(null);

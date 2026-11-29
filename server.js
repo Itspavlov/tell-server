@@ -34,6 +34,7 @@ const { WeatherStore } = require('./src/weather');
 const { Geocoder } = require('./src/geocode');
 const { InviteStore } = require('./src/invites');
 const { ReportStore } = require('./src/reports');
+const { VerifyStore } = require('./src/verify');
 const { createTelegram } = require('./src/telegram');
 const { createMailer } = require('./src/mailer');
 
@@ -92,6 +93,8 @@ async function start(env = process.env, logger = console) {
 
     const reports = new ReportStore({ dataDir: cfg.dataDir, logger, hideAt: cfg.reportHideAt });
     await reports.init();
+    const verify = new VerifyStore({ dataDir: cfg.dataDir, logger });
+    await verify.init();
 
     const pushStore = new PushStore({ dataDir: cfg.dataDir, logger });
     await pushStore.init();
@@ -137,7 +140,7 @@ async function start(env = process.env, logger = console) {
     const gameSweeper = setInterval(() => game.sweep(), 5 * 60 * 1000);
     gameSweeper.unref();
 
-    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, dviz, afisha, site, stats, searches, media, dms, weather, invites, groups, adReacts, reports, mailer, geocoder, telegram, limiters, io, push, pushStore, notifier, logger });
+    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, dviz, afisha, site, stats, searches, media, dms, weather, invites, groups, adReacts, reports, mailer, geocoder, telegram, verify, limiters, io, push, pushStore, notifier, logger });
     server.on('request', app);
 
     const sweeper = setInterval(() => Object.values(limiters).forEach(l => l.sweep()), 60_000);

@@ -142,7 +142,7 @@
     async function refreshCounts() {
         try {
             const [v, r, cr] = await Promise.all([api('GET', '/verify-requests'), api('GET', '/reports'), api('GET', '/content-reports')]);
-            const nv = v.requests.length, nr = r.reports.length + cr.reports.length;
+            const nv = v.requests.length + (v.photos || []).length, nr = r.reports.length + cr.reports.length;
             if (nv !== counts.verify || nr !== counts.reports) {
                 counts.verify = nv; counts.reports = nr;
                 renderBadges();
@@ -187,9 +187,27 @@
     // ---------- Верификация ----------
     async function vVerify(body) {
         const d = await api('GET', '/verify-requests');
-        counts.verify = d.requests.length; renderBadges();
-        if (!d.requests.length) { body.replaceChildren(empty('Заявок на проверку нет')); return; }
-        body.replaceChildren(...d.requests.map(r => el('div', { class: 'card item' }, initial(r.name),
+        const photos = d.photos || [];
+        counts.verify = d.requests.length + photos.length; renderBadges();
+        if (!d.requests.length && !photos.length) { body.replaceChildren(empty('Заявок на проверку нет')); return; }
+        const KIND = { housing: 'Жильё', trips: 'Поездки (водитель)', services: 'Развлечения' };
+        const BG = { housing: 'на фоне комнаты', trips: 'на фоне автомобиля', services: 'на фоне катера, джипа или места' };
+        // заявка с фото: на листке должен быть номер аккаунта. Фото подгружается по одному и удаляется после решения
+        const photoCard = (r) => {
+            const pic = el('div', { class: 'vf-pic' }, el('span', { class: 'mut' }, 'Загружаю фото…'));
+            api('GET', '/verify-photo?id=' + encodeURIComponent(r.id) + '&kind=' + encodeURIComponent(r.kind))
+                .then(x => { pic.replaceChildren(safeImg(x.photo) ? el('img', { class: 'vf-img', src: x.photo, alt: 'Фото для проверки', title: 'Нажмите, чтобы увеличить', onclick: (e) => e.target.classList.toggle('big') }) : el('span', { class: 'mut' }, 'Фото не открылось')); })
+                .catch(() => pic.replaceChildren(el('span', { class: 'mut' }, 'Фото не открылось')));
+            return el('div', { class: 'card item' }, initial(r.name),
+                el('div', { class: 'grow' },
+                    el('div', { class: 'head' }, el('b', {}, r.name), el('span', { class: 'pill' }, KIND[r.kind] || r.kind), el('span', { class: 'mut' }, fmt(r.time))),
+                    el('div', { class: 'msg' }, 'На листке должен быть номер ', el('b', { class: 'vf-code' }, r.code), ', листок ' + (BG[r.kind] || '') + '.'),
+                    pic),
+                el('div', { class: 'actions' },
+                    el('button', { class: 'btn ok', onclick: () => act(() => api('POST', '/verify', { name: r.name, verified: true, kind: r.kind }), 'Подтверждён: ' + r.name, true) }, 'Подтвердить'),
+                    el('button', { class: 'btn bad', onclick: () => guarded('Отклонить заявку ' + r.name + '? Человек получит уведомление и сможет прислать новое фото.', () => api('POST', '/verify-reject', { name: r.name, kind: r.kind }), 'Отклонено', true, 'Отклонить') }, 'Отклонить')));
+        };
+        body.replaceChildren(...photos.map(photoCard), ...d.requests.map(r => el('div', { class: 'card item' }, initial(r.name),
             el('div', { class: 'grow' }, el('div', { class: 'head' }, el('b', {}, r.name), el('span', { class: 'mut' }, fmt(r.time))), el('div', { class: 'msg' }, r.note)),
             el('div', { class: 'actions' },
                 el('button', { class: 'btn ok', onclick: () => act(() => api('POST', '/verify', { name: r.name, verified: true }), 'Подтверждён: ' + r.name, true) }, 'Подтвердить'),
@@ -198,14 +216,14 @@
 
     // ---------- Пользователи ----------
     async function vUsers(body) {
-        const q = el('input', { type: 'text', placeholder: 'Поиск по имени' });
+        const q = el('input', { type: 'text', placeholder: 'Поиск по имени или номеру аккаунта' });
         const list = el('div');
         const load = async () => {
             const d = await api('GET', '/users?q=' + encodeURIComponent(q.value));
             list.replaceChildren(...(d.users.length ? d.users.map(u => el('div', { class: 'card item' }, initial(u.name),
                 el('div', { class: 'grow' },
                     el('div', { class: 'head' }, el('b', {}, u.name), u.verified ? el('span', { class: 'pill ok' }, 'проверенный') : null, u.banned ? el('span', { class: 'pill bad' }, 'заблокирован') : null),
-                    el('div', { class: 'mut' }, 'с ' + fmt(u.created))),
+                    el('div', { class: 'mut' }, 'с ' + fmt(u.created) + (u.code ? ' · номер ' + u.code : ''))),
                 el('div', { class: 'actions' },
                     el('button', { class: 'btn acc', onclick: () => asUser(u.name) }, 'Войти как'),
                     el('button', { class: 'btn', onclick: () => act(async () => { await api('POST', '/verify', { name: u.name, verified: !u.verified }); await load(); }, u.verified ? 'Статус снят' : 'Подтверждён') }, u.verified ? 'Снять проверку жилья' : 'Проверить жильё'),
