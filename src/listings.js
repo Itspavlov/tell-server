@@ -48,8 +48,10 @@ function cleanCoords(v) {
     return lat === null || lng === null ? null : [lat, lng];
 }
 
-function cleanImage(v, max) {
+// isRef — проверка «это ссылка на уже сохранённый файл» (фото лежат на диске, см. photos.js): такую строку оставляем как есть
+function cleanImage(v, max, isRef) {
     if (typeof v !== 'string' || !v) return null;
+    if (isRef && isRef(v)) return v;
     const r = validateImage(v, max);
     return r.ok ? r.value : null;
 }
@@ -63,7 +65,7 @@ function cleanWalk(v) {
 }
 
 // Варианты внутри карточки (номера, домики): у каждого своя цена, гости, фото и календарь занятости
-function cleanUnits(v) {
+function cleanUnits(v, isRef) {
     if (v === undefined || v === null) return { ok: true, units: [] };
     if (!Array.isArray(v) || v.length > MAX_UNITS) return fail('BAD_LISTING');
     const units = [], seen = new Set();
@@ -77,7 +79,7 @@ function cleanUnits(v) {
         seen.add(id);
         const photos = [];
         for (const p of arr(u.photos, UNIT_PHOTOS)) {
-            const img = cleanImage(p, PHOTO_BYTES);
+            const img = cleanImage(p, PHOTO_BYTES, isRef);
             if (!img) return fail('IMAGE_INVALID');
             photos.push(img);
         }
@@ -107,12 +109,13 @@ function deriveCard(a) {
 }
 
 // Возвращает { ok, value } или { ok:false }
-function cleanListing(raw, rawProfile) {
+function cleanListing(raw, rawProfile, opts) {
+    const isRef = opts && typeof opts.isRef === 'function' ? opts.isRef : null;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('BAD_LISTING');
     const type = 'rent';   // продажа убрана: в приложении только аренда (посуточно и на длительный срок)
     const category = CATEGORIES.includes(raw.category) ? raw.category : 'apartment';
     const title = text(raw.title, 100);
-    const cu = cleanUnits(raw.units);
+    const cu = cleanUnits(raw.units, isRef);
     if (!cu.ok) return cu;
     const units = cu.units;
     const priceNum = num(raw.priceNum, 1, 1e9);
@@ -120,13 +123,13 @@ function cleanListing(raw, rawProfile) {
 
     const photos = [];
     for (const p of arr(raw.photos, MAX_PHOTOS)) {
-        const img = cleanImage(p, PHOTO_BYTES);
+        const img = cleanImage(p, PHOTO_BYTES, isRef);
         if (!img) return fail('IMAGE_INVALID');
         photos.push(img);
     }
     let thumb = '';
     if (raw.thumb) {
-        thumb = cleanImage(raw.thumb, THUMB_BYTES);
+        thumb = cleanImage(raw.thumb, THUMB_BYTES, isRef);
         if (!thumb) return fail('IMAGE_INVALID');
     }
 
@@ -162,7 +165,9 @@ function cleanListing(raw, rawProfile) {
 }
 
 class ListingStore {
-    constructor({ dataDir, accounts, limits, now = Date.now, logger = console, fsImpl }) {
+    constructor({ dataDir, accounts, limits, now = Date.now, logger = console, fsImpl, photos = null }) {
+        this.photos = photos;          // хранилище фото в файлах (photos.js); без него снимки остаются внутри карточки, как раньше
+        this.dataDir = dataDir;
         this.file = new JsonFile({ file: path.join(dataDir, 'listings.json'), fsImpl });
         this.accounts = accounts;
         this.limits = limits;
@@ -203,7 +208,9 @@ class ListingStore {
         this.data = { listings: d.listings || {}, quota: d.quota || {} };
         this.removedSales = [];        // кого и что удалила миграция (server.js сообщает хозяевам и чистит связанное)
         const changed = await this._migrate();
+        const moved = await this._migratePhotos();
         this.bytes = JSON.stringify(this.data).length;
+        if (moved) this.logger.info?.(`Объявления: фото перенесены в файлы (${moved})`);
         this.logger.info?.(`Объявления: ${Object.keys(this.data.listings).length}, ${(this.bytes / 1048576).toFixed(1)} МБ${changed ? ` (миграция: ${changed})` : ''}`);
     }
 
@@ -238,6 +245,63 @@ class ListingStore {
         if (n) await this.file.save(this.data);
         this.migrated = { sales: sales.length, stamped };
         return n ? `продаж удалено ${sales.length}, получили срок ${stamped}` : '';
+    }
+
+    // ---------- фото в файлах ----------
+    // Все снимки карточки (data:…) уходят в файлы, в карточке остаются ссылки. false — не удалось сохранить.
+    async _externalize(ad) {
+        const P = this.photos;
+        const put = async (v) => (P.isData(v) ? await P.put(v) : v);
+        const photos = [];
+        for (const p of ad.photos || []) { const r = await put(p); if (!r) return false; photos.push(r); }
+        let thumb = ad.thumb;
+        if (thumb) { thumb = await put(thumb); if (!thumb) return false; }
+        const units = [];
+        for (const u of ad.units || []) {
+            const up = [];
+            for (const p of u.photos || []) { const r = await put(p); if (!r) return false; up.push(r); }
+            units.push(up);
+        }
+        ad.photos = photos; if (ad.thumb) ad.thumb = thumb;
+        (ad.units || []).forEach((u, i) => { u.photos = units[i]; });
+        return true;
+    }
+
+    // Одноразовый перенос: снимки, которые лежат внутри listings.json, уходят в файлы. Перед этим делается копия
+    // прежнего файла (listings-before-photos.json). Если снимок сохранить не удалось, он остаётся в карточке как был.
+    async _migratePhotos() {
+        if (!this.photos) return 0;
+        const P = this.photos, all = Object.values(this.data.listings);
+        const inline = (ad) => !!ad && ([...(ad.photos || []), ad.thumb, ...(ad.units || []).flatMap(u => u.photos || [])].some(v => P.isData(v)));
+        if (!all.some(l => inline(l.ad))) return 0;
+        try {
+            const fs = require('fs').promises, path = require('path');
+            const src = path.join(this.dataDir, 'listings.json'), dst = path.join(this.dataDir, 'listings-before-photos.json');
+            await fs.access(dst).catch(() => fs.copyFile(src, dst));
+        } catch (e) { this.logger.error?.(`listings: копия перед переносом фото не создана (${e.code || e.message}), перенос отложен`); return 0; }
+        let n = 0;
+        const put = async (v) => { if (!P.isData(v)) return v; const r = await P.put(v); if (r) n++; return r || v; };
+        for (const l of all) {
+            const ad = l.ad; if (!inline(ad)) continue;
+            for (let i = 0; i < (ad.photos || []).length; i++) ad.photos[i] = await put(ad.photos[i]);
+            if (ad.thumb) ad.thumb = await put(ad.thumb);
+            for (const u of ad.units || []) for (let i = 0; i < (u.photos || []).length; i++) u.photos[i] = await put(u.photos[i]);
+        }
+        if (n) { try { await this.file.save(this.data); } catch (e) { this.logger.error?.(`listings: перенос фото не сохранён (${e.code || e.message})`); } }
+        return n;
+    }
+
+    // Все ссылки на файлы фото, которые нужны объявлениям (для чистки неиспользуемых файлов)
+    photoRefs() {
+        const out = new Set(), P = this.photos;
+        if (!P) return out;
+        const add = (v) => { if (P.isRef(v)) out.add(v); };
+        for (const l of Object.values(this.data.listings)) {
+            const ad = l.ad || {};
+            (ad.photos || []).forEach(add); add(ad.thumb);
+            for (const u of ad.units || []) (u.photos || []).forEach(add);
+        }
+        return out;
     }
 
     _compose(l, full) {
@@ -363,12 +427,18 @@ class ListingStore {
     }
 
     async save(user, payload) {
-        const c = cleanListing(payload && payload.ad, payload && payload.profile);
+        const c = cleanListing(payload && payload.ad, payload && payload.profile, this.photos ? { isRef: (s) => this.photos.has(s) } : undefined);
         if (!c.ok) return c;
         const id = payload && typeof payload.id === 'string' ? payload.id : null;
         let l = id ? this.data.listings[id] : null;
         if (id && !l) return fail('LISTING_NOT_FOUND');
         if (l && l.ownerId !== user.id) return fail('NOT_OWNER');
+        // Снимки уходят в файлы, в карточке остаются ссылки. Всё, что ниже (лимиты и запись), идёт без пауз.
+        if (this.photos) {
+            if (!(await this._externalize(c.value.ad))) return fail('LISTINGS_FULL', { message: 'Не удалось сохранить фото. Попробуйте позже' });
+            l = id ? this.data.listings[id] : null;
+            if (id && !l) return fail('LISTING_NOT_FOUND');
+        }
 
         const mine = Object.values(this.data.listings).filter(x => x.ownerId === user.id).length;
         if (!l && mine >= MAX_PER_USER) return fail('TOO_MANY_LISTINGS');

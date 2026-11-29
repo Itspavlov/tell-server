@@ -36,7 +36,8 @@
     }
     const fmt = (ts) => ts ? new Date(ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
     function toast(t) { const n = el('div', { class: 'toast' }, t); document.body.append(n); setTimeout(() => n.remove(), 2200); }
-    const safeImg = (s) => typeof s === 'string' && /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s) ? s : '';
+    // картинка: встроенная (data:…) или файл фото с этого же сервера (/api/photo/…)
+    const safeImg = (s) => typeof s === 'string' && (/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s) || /^\/api\/photo\/p_[0-9a-f]{32}\.(jpg|png|webp|gif)$/.test(s)) ? s : '';
 
     async function api(method, path, body) {
         let res;

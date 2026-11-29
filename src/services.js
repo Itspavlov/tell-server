@@ -37,8 +37,11 @@ function cleanPhone(v) {
     return { ok: true, value: '+' + d };
 }
 
-function cleanService(raw) {
+// opts.isRef — проверка «это ссылка на уже сохранённый файл фото» (photos.js): такую строку оставляем как есть
+function cleanService(raw, opts) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('BAD_REQUEST');
+    const isRef = opts && typeof opts.isRef === 'function' ? opts.isRef : null;
+    const image = (v, max) => (isRef && isRef(v) ? { ok: true, value: v } : validateImage(v, max));
     const t = normalizeText(raw.title, 80); if (!t.ok) return fail('SERVICE_TITLE');
     if (!t.value) return fail('SERVICE_TITLE');
     const d = normalizeText(typeof raw.text === 'string' ? raw.text : '', 800); if (!d.ok) return fail('SERVICE_TEXT');
@@ -58,30 +61,32 @@ function cleanService(raw) {
     const photos = [];
     if (raw.photos !== undefined && !Array.isArray(raw.photos)) return fail('IMAGE_INVALID');
     for (const p of (raw.photos || []).slice(0, MAX_PHOTOS + 1)) {
-        const r = validateImage(p, PHOTO_BYTES);
+        const r = image(p, PHOTO_BYTES);
         if (!r.ok) return fail('IMAGE_INVALID');
         photos.push(r.value);
     }
     if (photos.length > MAX_PHOTOS) return fail('IMAGE_INVALID');
     let thumb = '';
-    if (raw.thumb) { const r = validateImage(raw.thumb, THUMB_BYTES); if (!r.ok) return fail('IMAGE_INVALID'); thumb = r.value; }
-    else if (photos[0] && photos[0].length <= Math.ceil(THUMB_BYTES * 4 / 3) + 128) thumb = photos[0];
+    if (raw.thumb) { const r = image(raw.thumb, THUMB_BYTES); if (!r.ok) return fail('IMAGE_INVALID'); thumb = r.value; }
+    else if (photos[0] && !(isRef && isRef(photos[0])) && photos[0].length <= Math.ceil(THUMB_BYTES * 4 / 3) + 128) thumb = photos[0];
     // Горизонтальная обложка для плиток на главной (вертикальная thumb для неё не годится: из неё виден только центр)
     let thumbW = '';
-    if (raw.thumbW) { const r = validateImage(raw.thumbW, THUMBW_BYTES); if (!r.ok) return fail('IMAGE_INVALID'); thumbW = r.value; }
+    if (raw.thumbW) { const r = image(raw.thumbW, THUMBW_BYTES); if (!r.ok) return fail('IMAGE_INVALID'); thumbW = r.value; }
     // Фото-ориентир для карты: маленькая картинка рядом с меткой («синий катер», «вход на причал»). Нужна только вместе с точкой.
     let mapPhoto;
     if (raw.mapPhoto !== undefined && raw.mapPhoto !== null && raw.mapPhoto !== '') {
         if (typeof raw.mapPhoto !== 'string') return fail('IMAGE_INVALID');
-        const r = validateImage(raw.mapPhoto, MAP_PHOTO_BYTES); if (!r.ok) return fail('IMAGE_INVALID');
+        const r = image(raw.mapPhoto, MAP_PHOTO_BYTES); if (!r.ok) return fail('IMAGE_INVALID');
         mapPhoto = coords ? r.value : '';
     } else if (raw.mapPhoto === '' || raw.mapPhoto === null || !coords) mapPhoto = '';
     return { ok: true, value: { title: t.value, text: d.value, city: c.value, place: pl.value, coords, tag, unit, price, photos, thumb, thumbW, phone: ph.value, hidePhone: !!raw.hidePhone, ...(mapPhoto !== undefined ? { mapPhoto } : {}) } };
 }
 
 class ServiceStore {
-    constructor({ dataDir, accounts, limits = {}, now = Date.now, logger = console, fsImpl }) {
+    constructor({ dataDir, accounts, limits = {}, now = Date.now, logger = console, fsImpl, photos = null }) {
         this.limits = limits || {};
+        this.photos = photos;          // хранилище фото в файлах (photos.js); без него снимки остаются внутри карточки
+        this.dataDir = dataDir;
         this.file = new JsonFile({ file: path.join(dataDir, 'services.json'), fsImpl });
         this.accounts = accounts; this.now = now; this.logger = logger;
         this.data = { items: {} };
@@ -95,8 +100,50 @@ class ServiceStore {
         const t = this.now(); let moved = 0;
         for (const s of Object.values(this.data.items)) if (!s.publishedAt) { s.publishedAt = t; moved++; }
         if (moved) { try { await this.file.save(this.data); } catch (e) { this.logger.error?.(`services migrate: ${e.code || e.message}`); } }
+        const ph = await this._migratePhotos();
+        if (ph) this.logger.info?.(`Развлечения: фото перенесены в файлы (${ph})`);
         this.bytes = JSON.stringify(this.data).length;
         this.logger.info?.(`Развлечения: ${Object.keys(this.data.items).length}, ${(this.bytes / 1048576).toFixed(1)} МБ`);
+    }
+
+    // ---------- фото в файлах ----------
+    static photoKeys() { return ['thumb', 'thumbW', 'mapPhoto']; }
+    async _externalize(v) {
+        const P = this.photos;
+        const put = async (x) => (P.isData(x) ? await P.put(x) : x);
+        const photos = [];
+        for (const p of v.photos || []) { const r = await put(p); if (!r) return false; photos.push(r); }
+        const one = {};
+        for (const k of ServiceStore.photoKeys()) if (v[k]) { one[k] = await put(v[k]); if (!one[k]) return false; }
+        v.photos = photos; Object.assign(v, one);
+        return true;
+    }
+    // Одноразовый перенос снимков из services.json в файлы; перед ним — копия прежнего файла (services-before-photos.json)
+    async _migratePhotos() {
+        if (!this.photos) return 0;
+        const P = this.photos, all = Object.values(this.data.items);
+        const inline = (s) => [...(s.photos || []), ...ServiceStore.photoKeys().map(k => s[k])].some(v => P.isData(v));
+        if (!all.some(inline)) return 0;
+        try {
+            const fs = require('fs').promises;
+            const src = path.join(this.dataDir, 'services.json'), dst = path.join(this.dataDir, 'services-before-photos.json');
+            await fs.access(dst).catch(() => fs.copyFile(src, dst));
+        } catch (e) { this.logger.error?.(`services: копия перед переносом фото не создана (${e.code || e.message}), перенос отложен`); return 0; }
+        let n = 0;
+        const put = async (v) => { if (!P.isData(v)) return v; const r = await P.put(v); if (r) n++; return r || v; };
+        for (const s of all) {
+            if (!inline(s)) continue;
+            for (let i = 0; i < (s.photos || []).length; i++) s.photos[i] = await put(s.photos[i]);
+            for (const k of ServiceStore.photoKeys()) if (s[k]) s[k] = await put(s[k]);
+        }
+        if (n) { try { await this.file.save(this.data); } catch (e) { this.logger.error?.(`services: перенос фото не сохранён (${e.code || e.message})`); } }
+        return n;
+    }
+    photoRefs() {
+        const out = new Set(), P = this.photos;
+        if (!P) return out;
+        for (const s of Object.values(this.data.items)) for (const v of [...(s.photos || []), ...ServiceStore.photoKeys().map(k => s[k])]) if (P.isRef(v)) out.add(v);
+        return out;
     }
 
     // Сроки (как у жилья)
@@ -135,12 +182,18 @@ class ServiceStore {
     count(ownerId) { return Object.values(this.data.items).filter(s => s.ownerId === ownerId).length; }
 
     async save(user, payload) {
-        const c = cleanService(payload);
+        const c = cleanService(payload, this.photos ? { isRef: (x) => this.photos.has(x) } : undefined);
         if (!c.ok) return c;
         const id = payload && typeof payload.id === 'string' ? payload.id : null;
         let s = id ? this.data.items[id] : null;
         if (id && !s) return fail('SERVICE_NOT_FOUND');
         if (s && s.ownerId !== user.id) return fail('NOT_OWNER');
+        // Снимки уходят в файлы, в карточке остаются ссылки
+        if (this.photos) {
+            if (!(await this._externalize(c.value))) return fail('LISTINGS_FULL', { message: 'Не удалось сохранить фото. Попробуйте позже' });
+            s = id ? this.data.items[id] : null;
+            if (id && !s) return fail('SERVICE_NOT_FOUND');
+        }
         if (!s && this.count(user.id) >= MAX_PER_USER) return fail('TOO_MANY_SERVICES');
         const prev = s ? JSON.parse(JSON.stringify(s)) : null;
         const added = JSON.stringify(c.value).length - (prev ? JSON.stringify(prev).length : 0);

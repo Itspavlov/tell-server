@@ -109,7 +109,9 @@ function loadConfig(env = process.env) {
             feedBottomRank: 30,
             listingBottomRemindHours: 72,
             serviceTz: env.SERVICE_TZ || 'Europe/Moscow',
-            maxListingsBytes: intEnv(env, 'MAX_LISTINGS_MB', 100, 5, 1000) * 1024 * 1024
+            maxListingsBytes: intEnv(env, 'MAX_LISTINGS_MB', 100, 5, 1000) * 1024 * 1024,
+            // фото объявлений и развлечений лежат файлами в data/photos: общий потолок на диске (по умолчанию 5 ГБ)
+            maxPhotoBytes: intEnv(env, 'MAX_PHOTOS_MB', 5000, 50, 500000) * 1024 * 1024
         }),
 
         rates: Object.freeze({

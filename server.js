@@ -35,6 +35,7 @@ const { Geocoder } = require('./src/geocode');
 const { InviteStore } = require('./src/invites');
 const { ReportStore } = require('./src/reports');
 const { VerifyStore } = require('./src/verify');
+const { PhotoStore } = require('./src/photos');
 const { createTelegram } = require('./src/telegram');
 const { createMailer } = require('./src/mailer');
 
@@ -61,7 +62,10 @@ async function start(env = process.env, logger = console) {
     const adReacts = new AdReactions({ dataDir: cfg.dataDir, logger });
     await adReacts.init();
     // дневной лимит публикаций считает InviteStore (по разделам, с бонусом за друзей); внутренний счётчик объявлений — только страховка
-    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, dailyListings: 100 }, logger });
+    // фото объявлений и развлечений лежат файлами в data/photos; при первом запуске прежние снимки переносятся туда из JSON
+    const photos = new PhotoStore({ dataDir: cfg.dataDir, maxBytes: cfg.limits.maxPhotoBytes, logger });
+    await photos.init();
+    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, dailyListings: 100 }, logger, photos });
     await listings.init();
     media.pinned = (id) => listings.usesWalk(id);   // лента кадров из видео живёт, пока есть объявление
     const requests = new RequestStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger, dayOf: (ts) => dayKey(ts, cfg.limits.serviceTz) });
@@ -75,7 +79,7 @@ async function start(env = process.env, logger = console) {
     const reviews = new ReviewStore({ dataDir: cfg.dataDir, accounts, dms, logger });
     await reviews.init();
     listings.reviews = reviews;
-    const services = new ServiceStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger });
+    const services = new ServiceStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger, photos });
     await services.init();
     const dviz = new DvizStore({ dataDir: cfg.dataDir, accounts, services, logger });
     await dviz.init();
@@ -141,7 +145,7 @@ async function start(env = process.env, logger = console) {
     const gameSweeper = setInterval(() => game.sweep(), 5 * 60 * 1000);
     gameSweeper.unref();
 
-    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, dviz, afisha, site, stats, searches, media, dms, weather, invites, groups, adReacts, reports, mailer, geocoder, telegram, verify, limiters, io, push, pushStore, notifier, logger });
+    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, dviz, afisha, site, stats, searches, media, dms, weather, invites, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
     server.on('request', app);
 
     const sweeper = setInterval(() => Object.values(limiters).forEach(l => l.sweep()), 60_000);
@@ -211,6 +215,9 @@ async function start(env = process.env, logger = console) {
     cardSweeper.unref();
     const cardFirst = setTimeout(() => cardSweep().catch(() => {}), 90 * 1000);
     cardFirst.unref();
+    // раз в 6 часов: файлы фото, на которые больше не ссылается ни одно объявление и ни одна карточка, удаляются
+    const photoSweeper = setInterval(() => photos.sweep(new Set([...listings.photoRefs(), ...services.photoRefs()])).catch((e) => logger.error(`photos sweep: ${e.message}`)), 6 * 3600 * 1000);
+    photoSweeper.unref();
     const requestSweeper = setInterval(() => requests.sweep().catch(() => {}), 6 * 3600 * 1000);
     requestSweeper.unref();
     // раз в 10 минут: сообщаем, что у запроса закончился срок
