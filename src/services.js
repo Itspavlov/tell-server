@@ -164,7 +164,9 @@ class ServiceStore {
             tag: s.tag, unit: s.unit, price: s.price, thumb: s.thumb || '', thumbW: s.thumbW || '', photoCount: s.photos.length,
             place: s.place || '', coords: s.coords || null, hasMapPhoto: !!s.mapPhoto,
             // телефон видят все, если автор его не скрыл; сам автор видит всегда (чтобы изменить)
-            phone: s.phone && (!s.hidePhone || (viewerId && viewerId === s.ownerId)) ? s.phone : '', hidePhone: !!s.hidePhone,
+            // гостю (без входа) номер не отдаём, но сообщаем, что он есть: на сайте кнопка «Позвонить» попросит войти
+            phone: s.phone && viewerId && (!s.hidePhone || viewerId === s.ownerId) ? s.phone : '', hidePhone: !!s.hidePhone,
+            phoneLocked: !viewerId && !!s.phone && !s.hidePhone,
             ...(full ? { photos: s.photos, mapPhoto: s.mapPhoto || '' } : {})
         };
     }

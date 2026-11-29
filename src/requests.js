@@ -160,7 +160,9 @@ class RequestStore {
             section: r.section || 'housing', kind: r.kind || 'seek', title: r.title || '', category: r.category, city: r.city, district: r.district, dateFrom: r.dateFrom, dateTo: r.dateTo,
             guests: r.guests, budget: r.budget, negotiable: !!r.negotiable, pets: !!r.pets, text: r.text, notify: r.notify !== false,
             photos: Array.isArray(r.photos) ? r.photos : [],
-            phone: r.phone && (!r.hidePhone || viewerId === r.ownerId) ? r.phone : '', hidePhone: !!r.hidePhone,
+            // гостю (без входа) номер не отдаём, но сообщаем, что он есть: на сайте кнопка «Позвонить» попросит войти
+            phone: r.phone && viewerId && (!r.hidePhone || viewerId === r.ownerId) ? r.phone : '', hidePhone: !!r.hidePhone,
+            phoneLocked: !viewerId && !!r.phone && !r.hidePhone,
             salaryFrom: r.salaryFrom || null, salaryTo: r.salaryTo || null, payPeriod: r.payPeriod || '',
             vehicle: VEHICLES.includes(r.vehicle) ? r.vehicle : '', animal: !!r.animal, luggage: !!r.luggage,
             art: typeof r.art === 'string' && ART_RE.test(r.art) ? r.art : ''

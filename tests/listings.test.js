@@ -48,8 +48,13 @@ test('объявление: сохраняется, видно всем, спи�
     assert.equal(light.partial, true);
     assert.equal(light.photos.length, 1);
     assert.equal(light.owner.name, 'Хозяйка');
-    assert.equal(light.owner.phone, '+7 900 000-00-00');
+    assert.equal(light.owner.phone, ''); assert.equal(light.owner.phoneLocked, true);      // гостю номер не отдаём, но говорим, что он есть
+    r = res(); h.listingsList(req({ headers: auth(u.token) }), r);                      // вошедший видит номер
+    assert.equal(r.body.listings[0].owner.phone, '+7 900 000-00-00'); assert.equal(r.body.listings[0].owner.phoneLocked, undefined);
+    r = res(); h.listingGet(req({ params: { id }, headers: auth(u.token) }), r);
+    assert.equal(r.body.listing.owner.phone, '+7 900 000-00-00');
     r = res(); h.listingGet(req({ params: { id } }), r);
+    assert.equal(r.body.listing.owner.phone, ''); assert.equal(r.body.listing.owner.phoneLocked, true);
     assert.equal(r.body.listing.partial, false);
     assert.equal(r.body.listing.photos.length, 2);
     assert.equal(r.body.listing.form.rooms, '1');

@@ -1159,12 +1159,17 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({ ok: true });
     }
 
+    // Телефоны видят только вошедшие. Гостю номер не отдаём, но сообщаем, что он есть (phoneLocked):
+    // на сайте остаётся кнопка «Позвонить», которая просит войти.
+    const maskPhone = (l, viewerId) => (viewerId || !l || !l.owner ? l : { ...l, owner: { ...l.owner, phone: '', phoneLocked: !!l.owner.phone } });
+
     function listingsList(req, res) {
         if (!listings) return res.status(404).json({ error: 'Not found' });
         const r = limiters.history.hit(ipOf(req));
         if (!r.ok) return limited(res, r);
         const pg = listings.page({ limit: req.query.limit, before: req.query.before });
-        res.json({ ok: true, listings: hideFor('listing', pg.listings, reports && reports.hiddenIds('listing').size ? viewerOf(req) : null), next: pg.next, total: pg.total });
+        const vid = viewerOf(req);
+        res.json({ ok: true, listings: hideFor('listing', pg.listings, reports && reports.hiddenIds('listing').size ? vid : null).map(l => maskPhone(l, vid)), next: pg.next, total: pg.total });
     }
 
     // Карта: объявления только из видимой области. ?bbox=юг,запад,север,восток&z=масштаб&f=фильтры (JSON, как у подписки на поиск)
@@ -1207,7 +1212,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             if (!viewer || viewer.id !== l.ownerId) stats.view(l.id, viewer ? viewer.id : 'ip:' + ipOf(req));
         }
         // счётчик просмотров внизу страницы объявления (только в полной версии)
-        res.json({ ok: true, listing: stats && !lite ? { ...l, views: stats.summary(l.id).total } : l });
+        const out = maskPhone(l, viewer ? viewer.id : null);
+        res.json({ ok: true, listing: stats && !lite ? { ...out, views: stats.summary(l.id).total } : out });
     }
 
     // куда ведёт уведомление о карточке в «Моих публикациях»: раздел и вкладка (объявления / запросы)
@@ -1436,7 +1442,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({
             ok: true, isMe: !!(viewer && viewer.id === u.id),
             user: { id: u.id, name: u.name, verified: !!u.verified, since: full && full.createdAt ? new Date(full.createdAt).getFullYear() : null, avatar: raws[0] ? raws[0].owner.avatar : '', about: raws[0] ? raws[0].owner.about : '' },
-            listings: raws.map(l => listings.light(l)), services: services ? withOwnerRating(services.list({ ownerId: u.id, viewerId: viewer ? viewer.id : null })) : [], rating: rv.rating, count: rv.count, reviews: rv.items
+            listings: raws.map(l => maskPhone(listings.light(l), viewer ? viewer.id : null)), services: services ? withOwnerRating(services.list({ ownerId: u.id, viewerId: viewer ? viewer.id : null })) : [], rating: rv.rating, count: rv.count, reviews: rv.items
         });
     }
 
