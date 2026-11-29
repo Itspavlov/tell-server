@@ -67,6 +67,7 @@ async function start(env = process.env, logger = console) {
     const requests = new RequestStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger, dayOf: (ts) => dayKey(ts, cfg.limits.serviceTz) });
     groups.requests = requests;
     await requests.init();
+    media.inUse = (id) => requests.usesPhoto(id);   // фото автомобиля живёт, пока есть карточка с ним
     const inbox = new Inbox({ dataDir: cfg.dataDir, logger });
     await inbox.init();
     const favorites = new FavoriteStore({ dataDir: cfg.dataDir, logger });

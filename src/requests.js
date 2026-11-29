@@ -365,6 +365,13 @@ class RequestStore {
         return { ok: true };
     }
 
+    // Нужен ли файл какой-нибудь карточке (фото автомобиля). Карточку публикуют заново с теми же фото,
+    // поэтому файл нельзя удалять, пока на него ссылается хотя бы одна карточка.
+    usesPhoto(id) {
+        for (const r of Object.values(this.data.requests)) if (Array.isArray(r.photos) && r.photos.includes(id)) return true;
+        return false;
+    }
+
     // Старые завершённые запросы удаляются через 60 дней
     async sweep() {
         const limit = this.now() - 60 * DAY;

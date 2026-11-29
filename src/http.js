@@ -959,7 +959,13 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         body.photos = keep;
         return true;
     }
-    const dropPhotos = (ids) => { if (media && ids && ids.length) media.remove(ids).catch(() => {}); };
+    // Фото удаляются с диска, только если они больше не нужны ни одной карточке: «Публиковать снова» создаёт
+    // новую карточку с теми же фото, и удаление старой не должно оставить новую без снимков.
+    const dropPhotos = (ids) => {
+        if (!media || !ids || !ids.length) return;
+        const free = ids.filter((id) => !(requests && typeof requests.usesPhoto === 'function' && requests.usesPhoto(id)));
+        if (free.length) media.remove(free).catch(() => {});
+    };
     const photosOf = (id) => { const r = requests && typeof id === 'string' ? requests.data.requests[id] : null; return r && Array.isArray(r.photos) ? r.photos.slice() : []; };
 
     async function requestCreate(req, res) {

@@ -42,6 +42,7 @@ class MediaStore {
         this.logger = logger;
         this.items = {};
         this.pinned = null;   // (id) => true, если файл нужен объявлению
+        this.inUse = null;    // (id) => true, если файл нужен карточке (фото автомобиля): такой файл не удаляется по сроку
     }
 
     async init() {
@@ -102,6 +103,7 @@ class MediaStore {
             if (it.time >= cut) continue;
             // лента кадров живёт, пока на неё ссылается объявление; пока связь с объявлениями не задана, не трогаем
             if (it.kind === 'walk' && (!this.pinned || this.pinned(id))) continue;
+            if (this.inUse && this.inUse(id)) continue;          // фото из карточки живёт, пока жива карточка
             await this.fs.unlink(path.join(this.dir, id + '.' + it.ext)).catch(() => {});
             delete this.items[id]; n++;
         }
