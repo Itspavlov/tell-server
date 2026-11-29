@@ -149,7 +149,7 @@ test('проверка перед показом: первая карточка 
     r = res(); await h.listingsList(req({ query: {} }), r);
     assert.equal(r.body.listings.some(l => l.id === id), true);
     assert.equal(reports.isTrusted(uid), false, 'одобрение не делает автора доверенным');
-    assert.ok(notes.some(n => n.ids[0] === uid && /одобрена/.test(n.p.title) && /верификацию проверенного пользователя/.test(n.p.body)));
+    assert.ok(notes.some(n => n.ids[0] === uid && /одобрена/.test(n.p.title) && /верификацию в профиле/.test(n.p.body)));
     // вторая карточка того же непроверенного автора тоже идёт через модерацию
     r = res(); await h.listingSave(req({ ip: '8.8.8.2', headers: hdr, body: mk('Второй дом') }), r);
     assert.equal(r.code, 200); assert.equal(r.body.held, true);
