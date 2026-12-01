@@ -13,7 +13,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { JsonFile } = require('./jsonfile');
 const { normalizeText, fail } = require('./validate');
-const { matches, similar, districtHit } = require('./match');
+const { matches, similar, districtHit, SEA_STEPS } = require('./match');
 const { ID_RE: MEDIA_ID_RE } = require('./media');
 const { cleanPhone } = require('./services');
 
@@ -51,11 +51,17 @@ function cleanRequest(raw, today) {
     if (raw.budget !== undefined && raw.budget !== '' && raw.budget !== null && num(raw.budget, 1, 10_000_000) === null) return fail('BAD_REQUEST');
     const guests = num(raw.guests, 1, 30), budget = num(raw.budget, 1, 10_000_000);
     const pets = housing && (raw.pets === true || raw.pets === 'true' || raw.pets === 1 || raw.pets === '1');
+    // «до моря» для жилья: 0 — любое, дальше 100 м / 500 м / 1 км / 2 км
+    let sea = 0;
+    if (housing && raw.sea !== undefined && raw.sea !== null && raw.sea !== '') {
+        sea = Number(raw.sea);
+        if (!SEA_STEPS.includes(sea)) return fail('BAD_REQUEST');
+    }
     if (housing && !city && !note && !category) return fail('BAD_REQUEST');   // совсем пустой запрос не нужен
     if (!housing && !title) return fail('BAD_REQUEST');                       // у остальных разделов нужен заголовок
     // «цена договорная»: у работы и поездок вместо суммы
     const negotiable = !housing && (raw.negotiable === true || raw.negotiable === 'true' || raw.negotiable === 1 || raw.negotiable === '1');
-    const value = { section, kind, title, category, city, district, dateFrom: from, dateTo: to, guests, budget: negotiable ? null : budget, negotiable, pets, text: note };
+    const value = { section, kind, title, category, city, district, dateFrom: from, dateTo: to, guests, budget: negotiable ? null : budget, negotiable, pets, sea, text: note };
     // фото автомобиля: только у «Предлагаю поездку», это id файлов из /api/media (принадлежность владельцу проверяет http.js)
     if (section === 'trips' && kind === 'offer' && raw.photos !== undefined) {
         if (!Array.isArray(raw.photos) || raw.photos.length > MAX_CAR_PHOTOS) return fail('IMAGE_INVALID');
@@ -166,7 +172,7 @@ class RequestStore {
             expires: this._expires(r), status: this._status(r), mine: viewerId === r.ownerId,
             publishedAt: this._pubAt(r), top: this._top(r), bumpAt: r.bumpedAt || 0, purgeAt: this._purgeAt(r),
             section: r.section || 'housing', kind: r.kind || 'seek', title: r.title || '', category: r.category, city: r.city, district: r.district, dateFrom: r.dateFrom, dateTo: r.dateTo,
-            guests: r.guests, budget: r.budget, negotiable: !!r.negotiable, pets: !!r.pets, text: r.text, notify: r.notify !== false,
+            guests: r.guests, budget: r.budget, negotiable: !!r.negotiable, pets: !!r.pets, sea: Number(r.sea) || 0, text: r.text, notify: r.notify !== false,
             photos: Array.isArray(r.photos) ? r.photos : [],
             // гостю (без входа) номер не отдаём, но сообщаем, что он есть: на сайте кнопка «Позвонить» попросит войти
             phone: r.phone && viewerId && (!r.hidePhone || viewerId === r.ownerId) ? r.phone : '', hidePhone: !!r.hidePhone,

@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { matches, mentions, districtHit } = require('../src/match');
+const { matches, mentions, districtHit, seaDistance } = require('../src/match');
 
 const L = (location, title, category = 'guest', priceNum = 4500, extra = {}) => ({ ad: { type: 'rent', category, location, title, description: '', priceNum, busy: [], ...extra } });
 const REQ = { section: 'housing', category: 'guest', city: 'Архипо-Осиповка', budget: 5000 };
@@ -35,4 +35,26 @@ test('район-пожелание не отбрасывает объявлен
     const near = { ad: { ...house.ad, description: 'Дом ближе к морю, 3 минуты пешком' } };
     assert.equal(districtHit(req, near), true);           // если район упомянут — поднимаем выше
     assert.equal(matches({ ...req, city: 'Анапа' }, house), false);   // город остаётся обязательным
+});
+test('«до моря»: 100 м / 500 м / 1 км / 2 км считаются по координатам объявления', () => {
+    const at = (lat, lng, extra = {}) => ({ ad: { type: 'rent', category: 'house', location: 'Архипо-Осиповка, Кузнечный переулок, 9', title: 'Дом', description: '', priceNum: 4000, busy: [], coords: [lat, lng], form: { guests: '4' }, ...extra } });
+    const req = { section: 'housing', category: 'house', city: 'Архипо-Осиповка', guests: 4 };
+    const near = at(44.359256, 38.528949);     // ~78 м от моря
+    const mid = at(44.361256, 38.528949);      // ~300 м
+    const far = at(44.372056, 38.528949);      // ~1,5 км
+    assert.ok(Math.abs(seaDistance(near) - 78) <= 3, 'near=' + seaDistance(near));
+    assert.ok(Math.abs(seaDistance(mid) - 300) <= 5, 'mid=' + seaDistance(mid));
+    assert.ok(Math.abs(seaDistance(far) - 1500) <= 20, 'far=' + seaDistance(far));
+
+    assert.equal(matches({ ...req, sea: 100 }, near), true);
+    assert.equal(matches({ ...req, sea: 100 }, mid), false);
+    assert.equal(matches({ ...req, sea: 500 }, mid), true);
+    assert.equal(matches({ ...req, sea: 500 }, far), false);
+    assert.equal(matches({ ...req, sea: 1000 }, far), false);
+    assert.equal(matches({ ...req, sea: 2000 }, far), true);
+    assert.equal(matches({ ...req, sea: 0 }, far), true);            // «любое» — без ограничения
+
+    const noPoint = at(0, 0, { coords: null });
+    assert.equal(matches({ ...req, sea: 500 }, noPoint), false);     // точку проверить нельзя — не показываем
+    assert.equal(matches(req, noPoint), true);                       // без фильтра объявление подходит
 });

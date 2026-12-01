@@ -568,3 +568,14 @@ test('карточка: точка на карте сохраняется, кр�
     assert.equal(r2.request.coords, null);
     await store.close();
 });
+test('запрос: «до моря» сохраняется и неверное значение отклоняется', async () => {
+    const { requests, reg, store } = await setup();
+    const a = await reg('Море1'), b = await reg('Море2');
+    const r = await requests.create(a, REQ({ sea: 500 }));
+    assert.equal(r.ok, true);
+    assert.equal(r.request.sea, 500);
+    assert.equal(requests.get(r.request.id, a.id).sea, 500);
+    assert.equal((await requests.create(b, REQ({ city: 'Сочи', sea: 750 }))).code, 'BAD_REQUEST');   // такого варианта нет
+    assert.equal((await requests.create(b, REQ({ city: 'Адлер', sea: 0 }))).ok, true);
+    await store.close();
+});

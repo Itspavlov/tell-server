@@ -11,6 +11,27 @@
 
 const DAY = 86400000;
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+// Общая точка моря у пляжа — та же, что в приложении (app.js: SEA_POINT)
+const SEA_POINT = [44.358556, 38.528949];
+// Допустимые варианты «до моря» в запросе (метры; 0 — любое)
+const SEA_STEPS = [0, 100, 500, 1000, 2000];
+
+// Расстояние между точками в метрах (формула гаверсинуса)
+function metersBetween(a, b) {
+    const R = 6371000, rad = (d) => (d * Math.PI) / 180;
+    const dLat = rad(b[0] - a[0]), dLng = rad(b[1] - a[1]);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+// Сколько метров от объявления до моря; null — у объявления нет точки
+function seaDistance(l) {
+    const c = l && l.ad && l.ad.coords;
+    if (!Array.isArray(c) || c.length !== 2) return null;
+    const la = Number(c[0]), lo = Number(c[1]);
+    if (!Number.isFinite(la) || !Number.isFinite(lo)) return null;
+    return Math.round(metersBetween([la, lo], SEA_POINT));
+}
 
 // Ночи проживания: от заезда до дня перед выездом; если выезд не указан — одна ночь
 function nights(from, to) {
@@ -71,6 +92,12 @@ function matches(req, l, opts) {
         if (!mentions(a.location + ' ' + a.title, req.city)) return false;
     }
     if (req.budget && a.priceNum > req.budget) return false;
+    // «до 100 м / 500 м / 1 км / 2 км от моря» — считаем по координатам объявления
+    const seaMax = Number(req.sea) || 0;
+    if (seaMax > 0) {
+        const d = seaDistance(l);
+        if (d === null || d > seaMax) return false;   // нет точки — проверить нельзя, не показываем
+    }
     if (req.guests) {
         const cap = guestCapacity(l);
         if (cap !== null && cap < req.guests) return false;
@@ -87,4 +114,4 @@ function similar(req, l) {
     return !!(req && req.category) && matches(req, l, { anyType: true }) && !matches(req, l);
 }
 
-module.exports = { matches, similar, allowsPets, nights, guestCapacity, mentions, districtHit };
+module.exports = { matches, similar, allowsPets, nights, guestCapacity, mentions, districtHit, seaDistance, SEA_POINT, SEA_STEPS };
