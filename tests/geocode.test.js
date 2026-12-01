@@ -56,8 +56,32 @@ test('GET /api/geocode: ответ без ключа, лимит 10 в мину�
     r = mkRes(); await h.geocodeGet({ ip: '1.2.3.4', query: { q: 'я' } }, r); assert.equal(r.code, 400);
     for (let i = 0; i < 8; i++) { r = mkRes(); await h.geocodeGet({ ip: '1.2.3.4', query: { q: 'ленина 1' } }, r); }
     assert.equal(r.code, 200);
+
+
     r = mkRes(); await h.geocodeGet({ ip: '1.2.3.4', query: { q: 'ленина 1' } }, r); assert.equal(r.code, 429);
     r = mkRes(); await h.geocodeGet({ ip: '5.6.7.8', query: { q: 'ленина 1' } }, r); assert.equal(r.code, 200);   // другой IP — свой лимит
+    r = mkRes(); await h.geocodeGet({ ip: '7.7.7.7', query: { q: 'колхозная 5', n: '3' } }, r);   // подсказки: отдаём список
+    assert.equal(r.code, 200); assert.equal(Array.isArray(r.body.results), true); assert.equal(r.body.results.length > 0, true);
     const off = createHandlers({ cfg, store: {}, admin: {}, accounts: {}, listings: {}, geocoder: new Geocoder({ apiKey: '' }), limiters: limiters(cfg), io: makeIo(), logger: silent });
     r = mkRes(); await off.geocodeGet({ ip: '9.9.9.9', query: { q: 'ленина 1' } }, r); assert.equal(r.code, 404);
+});
+
+
+// ---- подсказки при вводе адреса ----
+test('подсказки адреса: несколько вариантов, results=N, отдельный кэш', async () => {
+    const calls = [];
+    const many = (n) => ({ response: { GeoObjectCollection: { featureMember: Array.from({ length: n }, (_, i) => ({ GeoObject: { name: 'Колхозная, ' + (i + 5), Point: { pos: '38.53 44.36' } } })) } } });
+    const g = new Geocoder({ apiKey: 'K', fetchImpl: async (u) => { calls.push(u); return { ok: true, json: async () => many(3) }; } });
+    const s = await g.suggest('колхозная 5', 3);
+    assert.equal(s.ok, true);
+    assert.equal(s.results.length, 3);
+    assert.deepEqual(s.results[0], { lat: 44.36, lng: 38.53, name: 'Колхозная, 5' });
+    assert.match(calls[0], /results=3/);
+    await g.suggest('колхозная 5', 3); assert.equal(calls.length, 1);     // тот же запрос — из кэша
+    await g.find('колхозная 5'); assert.equal(calls.length, 2);           // одиночный поиск — своя запись в кэше
+    assert.match(calls[1], /results=1/);
+    assert.equal((await g.suggest('к', 3)).code, 'BAD_QUERY');            // слишком короткий запрос
+    assert.equal((await new Geocoder({ apiKey: '' }).suggest('колхозная')).code, 'GEOCODER_OFF');
+    assert.equal((await g.suggest('колхозная', 99)).results.length, 3);   // больше 10 не просим: Яндекс вернул 3
+    assert.match(calls[2], /results=10/);
 });

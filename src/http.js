@@ -1463,11 +1463,13 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
 
     // ---------- погода в шапке ----------
     // Поиск адреса для карты: ключ Яндекса остаётся на сервере. Лимит по IP, кэш внутри geocoder.
+    // ?n=3 и больше — подсказки при вводе адреса: отдаём несколько вариантов, из которых человек выбирает.
     async function geocodeGet(req, res) {
         if (!geocoder || !geocoder.enabled) return res.status(404).json({ ok: false, code: 'GEOCODER_OFF' });
         const rl = limiters.geocode.hit(ipOf(req));
         if (!rl.ok) return limited(res, rl);
-        const out = await geocoder.find(req.query && req.query.q);
+        const q = req.query && req.query.q, n = Number(req.query && req.query.n) || 0;
+        const out = n > 1 ? await geocoder.suggest(q, n) : await geocoder.find(q);
         res.set('Cache-Control', 'no-store');
         res.status(out.ok || out.code === 'NOT_FOUND' ? 200 : out.code === 'BAD_QUERY' ? 400 : 502).json(out);
     }
