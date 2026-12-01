@@ -112,3 +112,10 @@ test('GET /api/geocode/reverse: адрес по точке, плохая точ�
     const off = createHandlers({ cfg, store: {}, admin: {}, accounts: {}, listings: {}, geocoder: new Geocoder({ apiKey: '' }), limiters: limiters(cfg), io: makeIo(), logger: silent });
     r = mkRes(); await off.geocodeReverseGet({ ip: '4.4.4.4', query: { lat: '44.36', lng: '38.52' } }, r); assert.equal(r.code, 404);
 });
+test('обратный геокодер: убирает страну и администрацию', async () => {
+    const body = { response: { GeoObjectCollection: { featureMember: [{ GeoObject: { name: 'x',
+        metaDataProperty: { GeocoderMetaData: { text: 'Россия, Краснодарский край, городской округ Геленджик, село Архипо-Осиповка, Морская улица, 7' } } } }] } } };
+    const g = new Geocoder({ apiKey: 'K', fetchImpl: async () => ({ ok: true, json: async () => body }) });
+    const r = await g.reverse(44.3622, 38.5259);
+    assert.equal(r.name, 'Архипо-Осиповка, Морская улица, 7');
+});

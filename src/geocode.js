@@ -95,7 +95,12 @@ class Geocoder {
             const g = m && m.GeoObject;
             const meta = g && g.metaDataProperty && g.metaDataProperty.GeocoderMetaData;
             const full = String((meta && meta.text) || (g && g.name) || '').trim();
-            const name = full.replace(/^Россия,\s*/i, '').replace(/^Краснодарский край,\s*/i, '').trim();
+            // Убираем страну и администрацию: «Россия, Краснодарский край, городской округ Геленджик, село Архипо-Осиповка, Морская улица»
+            // → «Архипо-Осиповка, Морская улица»
+            const keep = full.split(',').map((s) => s.trim()).filter(Boolean)
+                .filter((p) => !/^(россия|краснодарский край|городской округ|муниципальн|город-курорт)/i.test(p));
+            if (keep.length) keep[0] = keep[0].replace(/^(село|посёлок|поселок|станица|город|пгт|деревня|хутор|аул)\s+/i, '');
+            const name = (keep.join(', ') || full).trim();
             value = name ? { ok: true, name: name.slice(0, 200) } : { ok: false, code: 'NOT_FOUND' };
         } catch (e) {
             return { ok: false, code: e && e.name === 'AbortError' ? 'GEOCODER_TIMEOUT' : 'GEOCODER_FAILED' };
