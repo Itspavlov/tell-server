@@ -241,10 +241,26 @@ class ListingStore {
                 legacy++;
             }
         }
-        n += stamped + legacy;
+        // «Как заселиться» и «Правила» больше не спрашиваются в форме — убираем их и из уже опубликованных карточек
+        let cleaned = 0;
+        for (const l of Object.values(this.data.listings)) {
+            const a = l.ad;
+            if (!a) continue;
+            let touched = false;
+            for (const k of ['how', 'rules']) {
+                if (a.form && typeof a.form === 'object' && k in a.form) { delete a.form[k]; touched = true; }
+            }
+            if (Array.isArray(a.rules) && a.rules.length) { a.rules = []; touched = true; }
+            if (Array.isArray(a.terms) && a.terms.some(x => x && x.l === 'Как заселиться')) {
+                a.terms = a.terms.filter(x => !(x && x.l === 'Как заселиться'));
+                touched = true;
+            }
+            if (touched) cleaned++;
+        }
+        n += stamped + legacy + cleaned;
         if (n) await this.file.save(this.data);
-        this.migrated = { sales: sales.length, stamped };
-        return n ? `продаж удалено ${sales.length}, получили срок ${stamped}` : '';
+        this.migrated = { sales: sales.length, stamped, cleaned };
+        return n ? `продаж удалено ${sales.length}, получили срок ${stamped}, почищено карточек ${cleaned}` : '';
     }
 
     // ---------- фото в файлах ----------

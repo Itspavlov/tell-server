@@ -442,6 +442,8 @@ test('занятость: календарь карточки и вариант�
 });
 
 test('занятость: не сохранилось — прежний календарь остался', async () => {
+
+
     const { listings } = mk(); await listings.init();
     const id = (await listings.save(user(1), { ad: AD({ busy: ['2027-07-01'], units: [UNIT(1, 3500, { busy: ['2027-07-01'] })] }), profile: {} })).listing.id;
     const real = listings.file.save.bind(listings.file);
@@ -469,4 +471,37 @@ test('варианты: карточки первой версии (все ва�
     assert.equal(m.units[0].priceNum, 3000);
     assert.equal(m.priceNum, 3000);
     assert.deepEqual(m.busy, [], 'второй вариант свободен');
+});
+
+
+test('миграция: у старых карточек убираются «Как заселиться» и «Правила»', async () => {
+    const cfg = makeCfg();
+    const clock = { t: T0 };
+    const mkStore = () => new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: { ...cfg.limits, dailyListings: 1000 }, logger: silent, now: () => clock.t });
+    const base = { ownerId: 'u_1', ownerName: 'Хозяин', owner: { phone: '', about: '', avatar: '' } };
+    const ad = {
+        type: 'rent', category: 'apartment', title: 'Квартира', priceNum: 1000, price: '1000', location: '', description: '',
+        photos: [], thumb: '', facts: [], amenities: [], busy: [], coords: null, beach: null, since: 2024,
+        rules: ['Без вечеринок', 'Можно с детьми'],
+        terms: [{ i: 'fa-door-open', l: 'Заезд', v: 'с 14:00' }, { i: 'fa-key', l: 'Как заселиться', v: 'Встречу лично' }],
+        form: { rooms: '1', guests: '2', from: '14:00', out: '12:00', deposit: '2000', how: 'Встречу лично', rules: 'Без вечеринок' }
+    };
+    fs.writeFileSync(path.join(cfg.dataDir, 'listings.json'), JSON.stringify({
+        listings: { l_cccccccccccccccc: { ...base, id: 'l_cccccccccccccccc', created: T0 - 2 * D, updated: T0 - 2 * D, ad } }, quota: {}
+    }));
+
+    const st = mkStore(); await st.init();
+    const card = st.get('l_cccccccccccccccc', true);
+    assert.deepEqual(card.rules, []);                                        // правила убраны
+    assert.equal(card.terms.some(x => x.l === 'Как заселиться'), false);     // условия «как заселиться» тоже
+    assert.equal(card.terms.some(x => x.l === 'Заезд'), true);               // остальные условия на месте
+    assert.equal('how' in card.form, false);
+    assert.equal('rules' in card.form, false);
+    assert.equal(card.form.deposit, '2000');                                 // прочие поля формы целы
+
+    // повторный запуск ничего не меняет и не считает это новой миграцией
+    clock.t = T0 + D;
+    const again = mkStore(); await again.init();
+    assert.equal(again.migrated.cleaned, 0);
+    assert.equal('how' in again.get('l_cccccccccccccccc', true).form, false);
 });
