@@ -552,3 +552,19 @@ test('работа и поездки: «цена договорная» сохр
     assert.equal(h.request.budget, 3000);
     await store.close();
 });
+
+test('карточка: точка на карте сохраняется, кривая точка отклоняется', async () => {
+    const { requests, reg, store, clock } = await setup();
+    const a = await reg('Точка');
+    const CARD = (o = {}) => ({ section: 'trips', kind: 'offer', title: 'В Адлер', city: 'Архипо-Осиповка', coords: [44.375467, 38.537564], ...o });
+    const r = await requests.create(a, CARD());
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.request.coords, [44.37547, 38.53756]);
+    assert.deepEqual(requests.list({ viewerId: a.id }).find(x => x.id === r.request.id).coords, [44.37547, 38.53756]);
+    assert.equal((await requests.create(a, CARD({ title: 'Кривая', coords: ['x', 1] }))).code, 'BAD_REQUEST');
+    clock.t += 61000;
+    const r2 = await requests.create(a, CARD({ title: 'Без точки', coords: null }));
+    assert.equal(r2.ok, true);
+    assert.equal(r2.request.coords, null);
+    await store.close();
+});

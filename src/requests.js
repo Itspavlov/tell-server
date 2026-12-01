@@ -96,6 +96,14 @@ function cleanRequest(raw, today) {
             value.payPeriod = PAY_PERIODS.includes(raw.payPeriod) ? raw.payPeriod : '';
         }
     }
+    // точка на карте из подсказок адреса (необязательно): [широта, долгота]
+    if (raw.coords !== undefined && raw.coords !== null && raw.coords !== '') {
+        const c = raw.coords;
+        if (!Array.isArray(c) || c.length !== 2) return fail('BAD_REQUEST');
+        const la = Number(c[0]), lo = Number(c[1]);
+        if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) return fail('BAD_REQUEST');
+        value.coords = [Math.round(la * 1e5) / 1e5, Math.round(lo * 1e5) / 1e5];
+    } else if (raw.coords === null || raw.coords === '') value.coords = null;
     return { ok: true, value };
 }
 
@@ -165,6 +173,7 @@ class RequestStore {
             phoneLocked: !viewerId && !!r.phone && !r.hidePhone,
             salaryFrom: r.salaryFrom || null, salaryTo: r.salaryTo || null, payPeriod: r.payPeriod || '',
             vehicle: VEHICLES.includes(r.vehicle) ? r.vehicle : '', animal: !!r.animal, luggage: !!r.luggage,
+            coords: Array.isArray(r.coords) && r.coords.length === 2 ? r.coords : null,
             art: typeof r.art === 'string' && ART_RE.test(r.art) ? r.art : ''
         };
     }
