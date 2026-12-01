@@ -117,6 +117,7 @@ function loadConfig(env = process.env) {
         rates: Object.freeze({
             msgPerSocket: { windowMs: 10_000, max: 10 },
             geocodeIp: { windowMs: 60_000, max: 10 },
+            geocodeReverse: { windowMs: 60_000, max: 40 },   // метку на карте двигают — обратный геокодер спрашиваем чаще
             msgPerIp: { windowMs: 60_000, max: 60 },
             imgPerIp: { windowMs: 60_000, max: 6 },
             joinPerSocket: { windowMs: 10_000, max: 20 },

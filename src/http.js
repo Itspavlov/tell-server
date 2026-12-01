@@ -1473,6 +1473,16 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.set('Cache-Control', 'no-store');
         res.status(out.ok || out.code === 'NOT_FOUND' ? 200 : out.code === 'BAD_QUERY' ? 400 : 502).json(out);
     }
+    // Адрес по точке: метку двигают на карте — над кнопкой «Выбрать» показываем адрес под меткой
+    async function geocodeReverseGet(req, res) {
+        if (!geocoder || !geocoder.enabled) return res.status(404).json({ ok: false, code: 'GEOCODER_OFF' });
+        const rl = limiters.geocodeReverse.hit(ipOf(req));
+        if (!rl.ok) return limited(res, rl);
+        const q = req.query || {};
+        const out = await geocoder.reverse(q.lat, q.lng);
+        res.set('Cache-Control', 'no-store');
+        res.status(out.ok || out.code === 'NOT_FOUND' ? 200 : out.code === 'BAD_POINT' ? 400 : 502).json(out);
+    }
     function weatherGet(req, res) {
         if (!weather) return res.status(404).json({ error: 'Not found' });
         res.set('Cache-Control', 'public, max-age=300');
@@ -1916,7 +1926,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceRepublish, serviceDelete, requestBump, requestRepublish, listingBump, listingsMine, listingRepublish, listingsRefreshAll, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceRepublish, serviceDelete, requestBump, requestRepublish, listingBump, listingsMine, listingRepublish, listingsRefreshAll, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
 function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push, pushStore, notifier, logger }) {
@@ -1979,6 +1989,7 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.get('/api/afisha/:id', h.afishaGet);
     app.get('/api/weather', h.weatherGet);
     app.get('/api/geocode', h.geocodeGet);
+    app.get('/api/geocode/reverse', h.geocodeReverseGet);
     app.use('/api', h.supportGuard);
     app.get('/api/admin/weather', h.adminWeatherGet);
     app.post('/api/admin/weather', express.json({ limit: '1kb' }), h.adminWeatherSet);

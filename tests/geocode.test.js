@@ -85,3 +85,30 @@ test('подсказки адреса: несколько вариантов, re
     assert.equal((await g.suggest('колхозная', 99)).results.length, 3);   // больше 10 не просим: Яндекс вернул 3
     assert.match(calls[2], /results=10/);
 });
+// ---- обратный геокодер: адрес по точке ----
+test('обратный геокодер: адрес по точке, короткий вид, кэш', async () => {
+    const calls = [];
+    const body = { response: { GeoObjectCollection: { featureMember: [{ GeoObject: { name: 'Колхозная улица, 5',
+        metaDataProperty: { GeocoderMetaData: { text: 'Россия, Краснодарский край, Архипо-Осиповка, Колхозная улица, 5' } } } }] } } };
+    const g = new Geocoder({ apiKey: 'K', fetchImpl: async (u) => { calls.push(u); return { ok: true, json: async () => body }; } });
+    const r = await g.reverse(44.375467, 38.537564);
+    assert.deepEqual(r, { ok: true, name: 'Архипо-Осиповка, Колхозная улица, 5' });
+    assert.match(decodeURIComponent(calls[0]), /sco=longlat/);
+    assert.match(decodeURIComponent(calls[0]), /geocode=38\.53756,44\.37547/);   // сначала долгота
+    await g.reverse(44.375467, 38.537564); assert.equal(calls.length, 1);           // из кэша
+    assert.equal((await g.reverse(999, 0)).code, 'BAD_POINT');
+    assert.equal((await new Geocoder({ apiKey: '' }).reverse(44, 38)).code, 'GEOCODER_OFF');
+});
+
+test('GET /api/geocode/reverse: адрес по точке, плохая точка — 400', async () => {
+    const cfg = makeCfg();
+    const body = { response: { GeoObjectCollection: { featureMember: [{ GeoObject: { name: 'x',
+        metaDataProperty: { GeocoderMetaData: { text: 'Россия, Краснодарский край, Архипо-Осиповка, Морская улица, 3' } } } }] } } };
+    const geocoder = new Geocoder({ apiKey: 'K', fetchImpl: async () => ({ ok: true, json: async () => body }) });
+    const h = createHandlers({ cfg, store: {}, admin: {}, accounts: {}, listings: {}, geocoder, limiters: limiters(cfg), io: makeIo(), logger: silent });
+    let r = mkRes(); await h.geocodeReverseGet({ ip: '3.3.3.3', query: { lat: '44.36', lng: '38.52' } }, r);
+    assert.equal(r.code, 200); assert.equal(r.body.name, 'Архипо-Осиповка, Морская улица, 3');
+    r = mkRes(); await h.geocodeReverseGet({ ip: '3.3.3.3', query: { lat: 'abc' } }, r); assert.equal(r.code, 400);
+    const off = createHandlers({ cfg, store: {}, admin: {}, accounts: {}, listings: {}, geocoder: new Geocoder({ apiKey: '' }), limiters: limiters(cfg), io: makeIo(), logger: silent });
+    r = mkRes(); await off.geocodeReverseGet({ ip: '4.4.4.4', query: { lat: '44.36', lng: '38.52' } }, r); assert.equal(r.code, 404);
+});

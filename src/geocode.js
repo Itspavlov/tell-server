@@ -69,6 +69,42 @@ class Geocoder {
         const count = Math.min(MAX_RESULTS, Math.max(2, Math.floor(Number(n) || 5)));
         return this.query(rawQ, count);
     }
+
+    // Обратный геокодер: адрес по точке — метку двигают на карте, и под ней показывается адрес.
+    // Отдаём короткий адрес без «Россия, Краснодарский край»: { ok, name }
+    async reverse(lat, lng) {
+        const la = Number(lat), lo = Number(lng);
+        if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) return { ok: false, code: 'BAD_POINT' };
+        if (!this.enabled) return { ok: false, code: 'GEOCODER_OFF' };
+        const round5 = (n) => Math.round(n * 1e5) / 1e5;
+        const key = 'rev|' + round5(la) + ',' + round5(lo);
+        const hit = this.cache.get(key);
+        if (hit && this.now() - hit.at < this.ttlMs) return hit.value;
+
+        const url = 'https://geocode-maps.yandex.ru/1.x/?format=json&results=1&lang=ru_RU'
+            + '&apikey=' + encodeURIComponent(this.apiKey)
+            + '&geocode=' + encodeURIComponent(round5(lo) + ',' + round5(la)) + '&sco=longlat';
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), this.timeoutMs);
+        let value;
+        try {
+            const r = await this.fetch(url, { signal: ctl.signal, headers: this.referer ? { Referer: this.referer } : {} });
+            if (!r.ok) { this.logger.warn?.('geocode reverse: ответ ' + r.status); return { ok: false, code: 'GEOCODER_FAILED' }; }
+            const j = await r.json();
+            const m = j && j.response && j.response.GeoObjectCollection && j.response.GeoObjectCollection.featureMember[0];
+            const g = m && m.GeoObject;
+            const meta = g && g.metaDataProperty && g.metaDataProperty.GeocoderMetaData;
+            const full = String((meta && meta.text) || (g && g.name) || '').trim();
+            const name = full.replace(/^Россия,\s*/i, '').replace(/^Краснодарский край,\s*/i, '').trim();
+            value = name ? { ok: true, name: name.slice(0, 200) } : { ok: false, code: 'NOT_FOUND' };
+        } catch (e) {
+            return { ok: false, code: e && e.name === 'AbortError' ? 'GEOCODER_TIMEOUT' : 'GEOCODER_FAILED' };
+        } finally { clearTimeout(timer); }
+
+        if (this.cache.size >= this.maxEntries) this.cache.delete(this.cache.keys().next().value);
+        this.cache.set(key, { at: this.now(), value });
+        return value;
+    }
 }
 
 module.exports = { Geocoder };

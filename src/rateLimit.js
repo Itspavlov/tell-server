@@ -52,6 +52,7 @@ function createLimiters(rates, now) {
     return {
         msgSocket: make(rates.msgPerSocket),
         geocode: make(rates.geocodeIp || { windowMs: 60_000, max: 10 }),
+        geocodeReverse: make(rates.geocodeReverse || { windowMs: 60_000, max: 40 }),
         msgIp: make(rates.msgPerIp),
         imgIp: make(rates.imgPerIp),
         joinSocket: make(rates.joinPerSocket),
