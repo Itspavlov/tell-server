@@ -2,6 +2,8 @@
 // ============================================
 // Подбор жилья под запрос арендатора (первая версия: надёжная фильтрация по параметрам).
 // Обязательные условия: тип «аренда», категория, город, бюджет, свободные даты, число гостей.
+// Район в запросе — чаще пожелание («Ближе к морю», «тихий центр»), а не название улицы: он не отбрасывает
+// объявление, но поднимает подходящее в списке (districtHit).
 // Если у объявления нет нужных данных (например, не указано число гостей),
 // оно не отбрасывается по этому условию, но занятые даты и цена проверяются всегда.
 // В будущем здесь можно подключить рекомендации на основе ИИ.
@@ -47,6 +49,15 @@ function allowsPets(l) {
     return ((l.ad && l.ad.amenities) || []).some(x => /животн/i.test(String(x)));
 }
 
+// Район из запроса встречается в объявлении — так подходящее поднимается выше в списке.
+// Не совпало (например, «Ближе к морю» — это пожелание): объявление всё равно подходит.
+function districtHit(req, l) {
+    const d = req && req.district;
+    const a = l && l.ad;
+    if (!d || !a) return false;
+    return mentions([a.location, a.title, a.description].filter(Boolean).join(' '), d);
+}
+
 // l — объявление в том виде, как оно хранится в ListingStore
 // opts.anyType: не сверять категорию (для блока «Другие типы жилья»)
 function matches(req, l, opts) {
@@ -58,9 +69,6 @@ function matches(req, l, opts) {
     if (req.pets && !allowsPets(l)) return false;
     if (req.city) {
         if (!mentions(a.location + ' ' + a.title, req.city)) return false;
-    }
-    if (req.district) {
-        if (!mentions(a.location + ' ' + a.title + ' ' + a.description, req.district)) return false;
     }
     if (req.budget && a.priceNum > req.budget) return false;
     if (req.guests) {
@@ -79,4 +87,4 @@ function similar(req, l) {
     return !!(req && req.category) && matches(req, l, { anyType: true }) && !matches(req, l);
 }
 
-module.exports = { matches, similar, allowsPets, nights, guestCapacity, mentions };
+module.exports = { matches, similar, allowsPets, nights, guestCapacity, mentions, districtHit };

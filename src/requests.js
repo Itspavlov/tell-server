@@ -13,7 +13,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { JsonFile } = require('./jsonfile');
 const { normalizeText, fail } = require('./validate');
-const { matches, similar } = require('./match');
+const { matches, similar, districtHit } = require('./match');
 const { ID_RE: MEDIA_ID_RE } = require('./media');
 const { cleanPhone } = require('./services');
 
@@ -406,9 +406,11 @@ class RequestStore {
         if (r.ownerId !== user.id) return fail('NOT_OWNER');
         const mine = listings.raws().filter(l => l.ownerId !== user.id);
         const byFresh = (a, b) => b.updated - a.updated;
-        const list = mine.filter(l => matches(r, l)).sort(byFresh).slice(0, 30).map(l => listings.light(l));
+        // сначала те, где встречается район из запроса, потом — остальные, свежие выше
+        const order = (a, b) => (districtHit(r, b) ? 1 : 0) - (districtHit(r, a) ? 1 : 0) || byFresh(a, b);
+        const list = mine.filter(l => matches(r, l)).sort(order).slice(0, 30).map(l => listings.light(l));
         // другие типы жилья: цена, гости, даты, место и животные подходят, не совпадает только тип
-        const other = mine.filter(l => similar(r, l)).sort(byFresh).slice(0, 20).map(l => listings.light(l));
+        const other = mine.filter(l => similar(r, l)).sort(order).slice(0, 20).map(l => listings.light(l));
         return { ok: true, listings: list, similar: other };
     }
 
