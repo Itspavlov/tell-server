@@ -7,6 +7,7 @@ const path = require('path');
 const { ListingStore } = require('../src/listings');
 const { createHandlers } = require('../src/http');
 const { createAdmin } = require('../src/admin');
+const { InviteStore } = require('../src/invites');
 const { AccountStore, nameKey } = require('../src/accounts');
 const { makeCfg, makeStore, makeIo, limiters, silent, PNG } = require('./helpers');
 
@@ -67,67 +68,51 @@ test('жильё: продажа не принимается, сохраняет
     assert.equal(r.listing.type, 'rent');
 });
 
-test('поднять: раз в 24 часа, срок в ленте не продлевается, правка карточку не поднимает', async () => {
+test('поднятие в топ: карточка встаёт после 5 новых, срок не меняется, чужую нельзя', async () => {
     const { listings, clock } = mk(); await listings.init();
     const u = user(1);
     const id = (await listings.save(u, { ad: AD(), profile: {} })).listing.id;
-    const other = (await listings.save(user(2), { ad: AD({ title: 'Другая квартира' }), profile: {} })).listing.id;
-    // первое поднятие сразу доступно
-    clock.t = T0 + 2 * H;
-    let b = await listings.bump(u, id);
+    // 5 карточек новее — они остаются выше поднятой
+    for (let i = 0; i < 5; i++) {
+        clock.t = T0 + (i + 1) * H;
+        await listings.save(user(10 + i), { ad: AD({ title: 'Другая ' + i }), profile: {} });
+    }
+    clock.t = T0 + 10 * H;
+    await listings.save(user(20), { ad: AD({ title: 'Седьмая' }), profile: {} });
+    assert.equal(listings.page().listings.findIndex(l => l.id === id), 6);   // внизу
+    const before = listings.get(id, false).expires;
+    const b = await listings.top(u, id);
     assert.equal(b.ok, true);
-    assert.equal(b.listing.updated, T0 + 2 * H);
-    assert.equal(listings.page().listings[0].id, id);
-    // через 23 часа нельзя, ответ говорит, сколько ждать и что пауза сутки
-    clock.t = T0 + 2 * H + 23 * H;
-    b = await listings.bump(u, id);
-    assert.equal(b.code, 'BUMP_WAIT');
-    assert.equal(b.wait, 3600);
-    assert.match(b.message, /24 часа/);
-    // правка не поднимает карточку и не обходит паузу
-    clock.t = T0 + 3 * D;
-    await listings.save(user(2), { id: other, ad: AD({ title: 'Другая квартира, новая цена' }), profile: {} });
-    assert.equal(listings.page().listings[0].id, id);
-    const edited = listings.get(other, false);
-    assert.ok(edited.edited > 0);
-    // через сутки поднять можно, срок при этом тот же
-    clock.t = T0 + 2 * H + 24 * H;
-    b = await listings.bump(u, id);
-    assert.equal(b.ok, true);
-    assert.equal(b.listing.expires, T0 + 7 * D);
-    // чужое поднять нельзя
-    assert.equal((await listings.bump(user(9), id)).code, 'NOT_OWNER');
+    assert.equal(b.listing.topped, true);
+    assert.equal(listings.page().listings.findIndex(l => l.id === id), 5);   // 6-я позиция
+    assert.equal(b.listing.expires, before, 'срок в ленте не продлевается');
+    assert.equal((await listings.top(user(9), id)).code, 'NOT_OWNER');
 });
 
-test('снятое поднять нельзя, его можно опубликовать снова с полным сроком', async () => {
+test('снятое поднять нельзя, его можно вернуть в ленту с полным сроком', async () => {
     const { listings, clock } = mk(); await listings.init();
     const u = user(1);
     const id = (await listings.save(u, { ad: AD(), profile: {} })).listing.id;
     clock.t = T0 + 8 * D;
-    assert.equal((await listings.bump(u, id)).code, 'LISTING_ARCHIVED');
+    assert.equal((await listings.top(u, id)).code, 'LISTING_ARCHIVED');
     assert.equal((await listings.republish(user(2), id)).code, 'NOT_OWNER');
     const r = await listings.republish(u, id);
     assert.equal(r.ok, true);
     assert.equal(r.listing.status, 'active');
     assert.equal(r.listing.expires, T0 + 8 * D + 7 * D);
     assert.equal(listings.page().listings.length, 1);
-    // сразу после этого ни второй «снова», ни «поднять»: пауза сутки
-    assert.equal((await listings.republish(u, id)).code, 'BUMP_WAIT');
-    assert.equal((await listings.bump(u, id)).code, 'BUMP_WAIT');
-    clock.t += 24 * H;
-    assert.equal((await listings.bump(u, id)).ok, true);
+    // активную «вернуть в ленту» нельзя — она и так в ленте
+    assert.equal((await listings.republish(u, id)).code, 'LISTING_ACTIVE');
 });
 
-test('опубликовать снова ещё активную карточку: не чаще раза в 24 часа', async () => {
+test('вернуть в ленту активную карточку нельзя (она и так в ленте)', async () => {
     const { listings, clock } = mk(); await listings.init();
     const u = user(1);
     const id = (await listings.save(u, { ad: AD(), profile: {} })).listing.id;
     clock.t = T0 + 5 * H;
-    assert.equal((await listings.republish(u, id)).code, 'BUMP_WAIT');
-    clock.t = T0 + 3 * D;
     const r = await listings.republish(u, id);
-    assert.equal(r.ok, true);
-    assert.equal(r.listing.expires, T0 + 3 * D + 7 * D);
+    assert.equal(r.code, 'LISTING_ACTIVE');
+    assert.equal(listings.get(id, false).expires, T0 + 7 * D);
 });
 
 test('обход: сохранение с правкой не продлевает срок и не возвращает снятое в ленту', async () => {
@@ -182,42 +167,7 @@ test('после «Опубликовать снова» уведомления 
     assert.equal((await listings.sweep()).warn.length, 1);
 });
 
-test('«внизу ленты»: ниже 30-го места и подъём доступен — напоминаем один раз в 72 часа и не чаще раза в сутки на человека', async () => {
-    const { listings, clock } = mk(); await listings.init();
-    // 35 карточек от разных хозяев с интервалом в минуту: самые старые оказываются внизу
-    const ids = [];
-    for (let i = 0; i < 35; i++) {
-        clock.t = T0 + i * 60000;
-        ids.push((await listings.save(user(100 + i), { ad: AD({ title: 'Квартира ' + i }), profile: {} })).listing.id);
-    }
-    clock.t = T0 + 2 * H;
-    let s = await listings.sweep();
-    // внизу 5 самых старых (места 31-35), у каждого свой хозяин
-    assert.equal(s.bottom.length, 5);
-    assert.deepEqual(new Set(s.bottom.map(x => x.id)), new Set(ids.slice(0, 5)));
-    assert.ok(s.bottom.every(x => x.rank > 30));
-    assert.equal((await listings.sweep()).bottom.length, 0);       // тут же второй раз — нет
-    clock.t = T0 + 2 * H + 71 * H;
-    assert.equal((await listings.sweep()).bottom.length, 0);       // 72 часа ещё не прошло
-    clock.t = T0 + 2 * H + 73 * H;
-    assert.equal((await listings.sweep()).bottom.length, 5);       // 72 часа прошло: напоминаем снова
-    clock.t = T0 + 6 * D + 2 * H;
-    assert.equal((await listings.sweep()).bottom.length, 0);       // до снятия меньше суток: тут важнее «Опубликовать снова», про подъём не напоминаем
-});
 
-test('«внизу ленты»: у одного хозяина много карточек внизу — уведомление одно за раз; поднятая недавно не напоминает', async () => {
-    const { listings, clock } = mk(); await listings.init();
-    const boss = user(1);
-    const mine = [];
-    for (let i = 0; i < 3; i++) { clock.t = T0 + i * 60000; mine.push((await listings.save(boss, { ad: AD({ title: 'Моя ' + i }), profile: {} })).listing.id); }
-    for (let i = 0; i < 30; i++) { clock.t = T0 + 10 * 60000 + i * 60000; await listings.save(user(200 + i), { ad: AD({ title: 'Чужая ' + i }), profile: {} }); }
-    clock.t = T0 + 2 * H;
-    // одна из трёх уже поднималась меньше суток назад
-    let s = await listings.sweep();
-    assert.equal(s.bottom.length, 1);
-    assert.equal(s.bottom[0].ownerId, 'u_1');
-    assert.equal((await listings.sweep()).bottom.length, 0);
-});
 
 test('миграция: продажа удаляется с копией, у старых карточек появляется полный срок с момента запуска', async () => {
     const cfg = makeCfg();
@@ -280,7 +230,8 @@ async function setupHttp() {
     const store = await makeStore(cfg);
     const io = makeIo();
     const admin = createAdmin({ token: '', dataDir: cfg.dataDir, logger: silent });
-    const h = createHandlers({ cfg, store, admin, accounts, listings, limiters: limiters(cfg), io, logger: silent });
+    const invites = new InviteStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, now: () => clock.t, logger: silent }); await invites.init();
+    const h = createHandlers({ cfg, store, admin, accounts, listings, invites, limiters: limiters(cfg), io, logger: silent });
     const reg = async (n) => { const u = await accounts.register(n, PW); await accounts.setVerified(nameKey(n), true); return u; };
     return { h, reg, store, listings, clock, io };
 }
@@ -308,7 +259,7 @@ test('HTTP: «мои» показывают и снятое, чужим снят
     assert.equal(r.body.listings[0].status, 'archived');
     r = res(); h.listingsMine(req({ headers: auth(b.token) }), r);
     assert.equal(r.body.listings.length, 0);
-    r = res(); await h.listingBump(req({ headers: auth(a.token), params: { id } }), r);
+    r = res(); await h.listingTop(req({ headers: auth(a.token), params: { id } }), r);
     assert.equal(r.code, 409);
     assert.equal(r.body.code, 'LISTING_ARCHIVED');
     r = res(); await h.listingRepublish(req({ headers: auth(b.token), params: { id } }), r);
@@ -320,50 +271,13 @@ test('HTTP: «мои» показывают и снятое, чужим снят
     assert.ok(io.emitted.some(e => e.ev === 'listing-changed' && e.payload.id === id));
     r = res(); h.listingsList(req(), r);
     assert.equal(r.body.listings.length, 1);
-    r = res(); await h.listingBump(req({ headers: auth(a.token), params: { id } }), r);
-    assert.equal(r.code, 429);
-    assert.equal(r.body.wait, 24 * 3600);
+    r = res(); await h.listingTop(req({ headers: auth(a.token), params: { id } }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));                 // приветственное поднятие в топ
+    assert.equal(r.body.listing.topped, true);
     await store.close();
 });
 
-test('«Обновить все»: снятые возвращаются в ленту, свежие пропускаются, порядок сохраняется, чужие не трогаются', async () => {
-    const { listings, clock } = mk(); await listings.init();
-    const ids = [];
-    for (let i = 1; i <= 3; i++) { ids.push((await listings.save(user(1), { ad: AD({ title: 'Дом ' + i }), profile: {} })).listing.id); clock.t += 1000; }
-    const other = (await listings.save(user(2), { ad: AD({ title: 'Чужой' }), profile: {} })).listing.id;
-    // сразу после публикации сутки не прошли — все пропущены
-    let r = await listings.refreshAll(user(1));
-    assert.deepEqual([r.ok, r.done, r.skipped], [true, 0, 3]);
-    // через 8 дней все три сняты — возвращаем одним нажатием
-    clock.t = T0 + 8 * D;
-    assert.ok(listings.mine('u_1').every(l => l.status === 'archived'));
-    r = await listings.refreshAll(user(1));
-    assert.deepEqual([r.done, r.skipped], [3, 0]);
-    const mine = listings.mine('u_1');
-    assert.ok(mine.every(l => l.status === 'active' && l.expires === clock.t + 7 * D));
-    assert.equal(listings.get(other, true, 'u_2').status, 'archived', 'чужое объявление не тронуто');
-    // порядок в ленте прежний: «Дом 1» старше «Дом 3»
-    const order = listings.page().listings.map(l => l.title);
-    assert.equal(order.length, 3);
-    assert.deepEqual(order.slice().sort(), ['Дом 1', 'Дом 2', 'Дом 3']);
-    // повторно в тот же день — все пропущены
-    r = await listings.refreshAll(user(1));
-    assert.deepEqual([r.done, r.skipped], [0, 3]);
-    // у кого объявлений нет — не ошибка
-    assert.deepEqual((await listings.refreshAll(user(9))).done, 0);
-});
 
-test('«Обновить все»: если файл не сохранился, ничего не меняется', async () => {
-    const { listings, clock } = mk(); await listings.init();
-    const id = (await listings.save(user(1), { ad: AD(), profile: {} })).listing.id;
-    clock.t = T0 + 8 * D;
-    const real = listings.file.save.bind(listings.file);
-    listings.file.save = async () => { throw new Error('disk'); };
-    const r = await listings.refreshAll(user(1));
-    assert.equal(r.ok, false);
-    listings.file.save = real;
-    assert.equal(listings.get(id, true, 'u_1').status, 'archived');
-});
 
 const UNIT = (n, price, extra = {}) => ({ id: 'u' + n, name: 'Номер ' + n, priceNum: price, price: price + ' ₽/сут', guests: '2', rooms: '1 комната', description: 'Коротко', amenities: ['Wi-Fi'], busy: [], photos: [], ...extra });
 

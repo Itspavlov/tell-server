@@ -39,32 +39,13 @@ test('карточка работы: 7 дней в ленте, потом «Сн
     assert.equal(s.requests.get(c.id, u.id).purgeAt - c.expires, 90 * DAY);
 });
 
-test('«Поднять» раз в сутки ставит карточку наверх, срок не меняется; запрос на жильё поднять нельзя', async () => {
-    const s = await setup(); const u = await s.reg('Шеф'), v = await s.reg('Другой');
-    const a = (await s.requests.create(u, card())).request;
-    s.clock.t += HOUR;
-    const b = (await s.requests.create(v, card({ title: 'Нужен бармен' }))).request;
-    assert.equal(s.requests.list({ section: 'work' })[0].id, b.id);
-    assert.equal((await s.requests.bump(v, a.id)).code, 'NOT_OWNER');
-    const r = await s.requests.bump(u, a.id);
-    assert.equal(r.ok, true); assert.equal(r.request.expires, a.expires);
-    assert.equal(s.requests.list({ section: 'work' })[0].id, a.id);
-    const w = await s.requests.bump(u, a.id);
-    assert.equal(w.code, 'BUMP_WAIT'); assert.ok(w.wait > 0);
-    s.clock.t += 24 * HOUR;
-    assert.equal((await s.requests.bump(u, a.id)).ok, true);
-    s.clock.t += 61000;
-    const h = (await s.requests.create(u, { category: 'apartment', city: 'Адлер', dateFrom: '2027-07-15', dateTo: '2027-07-20', guests: 2, budget: 3500 })).request;
-    assert.equal((await s.requests.bump(u, h.id)).code, 'BAD_REQUEST');
-    assert.equal((await s.requests.republish(u, h.id)).code, 'BAD_REQUEST');
-});
 
-test('«Опубликовать снова»: снятая карточка возвращается на 7 дней; активную — не чаще раза в сутки', async () => {
+test('«Вернуть в ленту»: снятая карточка возвращается на 7 дней; активную вернуть нельзя', async () => {
     const s = await setup(); const u = await s.reg('Шеф');
     const a = (await s.requests.create(u, card())).request;
-    assert.equal((await s.requests.republish(u, a.id)).code, 'BUMP_WAIT');             // только что опубликована
+    assert.equal((await s.requests.republish(u, a.id)).code, 'REQUEST_ACTIVE');        // уже в ленте
     s.clock.t += 8 * DAY;
-    assert.equal((await s.requests.bump(u, a.id)).code, 'REQUEST_CLOSED');             // снятую поднять нельзя
+    assert.equal((await s.requests.top(u, a.id)).code, 'REQUEST_CLOSED');             // снятую поднять нельзя
     const r = await s.requests.republish(u, a.id);
     assert.equal(r.ok, true); assert.equal(r.request.status, 'active');
     assert.equal(r.request.expires, s.clock.t + 7 * DAY);
@@ -113,40 +94,6 @@ test('переход: карточки, которые были в ленте п
     assert.equal(again.get('r_a', 'u_1').expires, t0 + 7 * DAY);                         // второй раз срок не сдвигается
 });
 
-test('развлечения: 7 дней в ленте, «Снято» видит только автор, поднять раз в сутки, опубликовать снова, удаление через 90 дней', async () => {
-    const s = await setup(); const u = await s.reg('Капитан'), v = await s.reg('Гость');
-    const a = (await s.services.save(u, SV())).service;
-    assert.equal(a.status, 'active'); assert.equal(a.expires - a.publishedAt, 7 * DAY);
-    s.clock.t += 6 * DAY + HOUR;
-    let d = await s.services.sweep(); assert.equal(d.warn.length, 1);
-    assert.equal((await s.services.sweep()).warn.length, 0);
-    s.clock.t += DAY;
-    d = await s.services.sweep(); assert.equal(d.expired.length, 1);
-    assert.equal(s.services.list().length, 0);                                           // в ленте нет
-    assert.equal(s.services.list({ ownerId: u.id, viewerId: v.id }).length, 0);          // в профиле для других нет
-    assert.equal(s.services.list({ ownerId: u.id, viewerId: u.id }).length, 1);          // автор видит
-    assert.equal(s.services.get(a.id, u.id).status, 'archived');
-    assert.equal((await s.services.bump(u, a.id)).code, 'LISTING_ARCHIVED');
-    assert.equal((await s.services.republish(v, a.id)).code, 'NOT_OWNER');
-    const r = await s.services.republish(u, a.id);
-    assert.equal(r.ok, true); assert.equal(r.service.status, 'active'); assert.equal(r.service.expires, s.clock.t + 7 * DAY);
-    assert.equal(s.services.list().length, 1);
-    assert.equal((await s.services.bump(u, a.id)).code, 'BUMP_WAIT');                    // после публикации «Поднять» через сутки
-    s.clock.t += 24 * HOUR;
-    assert.equal((await s.services.bump(u, a.id)).ok, true);
-    // снятая карточка уходит из избранного у других
-    const fav = new FavoriteStore({ dataDir: s.cfg.dataDir, logger: silent }); await fav.init();
-    fav.data.users[v.id] = [a.id];
-    assert.equal(fav.listServices(v.id, s.services, v.id).length, 1);
-    s.clock.t += 8 * DAY;
-    assert.equal(fav.listServices(v.id, s.services, v.id).length, 0);
-    // через 90 дней после снятия: предупреждение за неделю и удаление
-    s.clock.t += 82 * DAY;
-    d = await s.services.sweep(); assert.equal(d.purgeWarn.length, 1);
-    s.clock.t += 8 * DAY;
-    d = await s.services.sweep(); assert.equal(d.purged.length, 1);
-    assert.equal(s.services.get(a.id, u.id), null);
-});
 
 test('переход: старые карточки развлечений без даты публикации получают полные 7 дней', async () => {
     const cfg = makeCfg();

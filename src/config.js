@@ -96,18 +96,13 @@ function loadConfig(env = process.env) {
             maxConnectionsPerIp: 25,
             dupWindowMs: 5000,
             violationLimit: 8,
-            dailyListings: intEnv(env, 'DAILY_LISTINGS', 3, 1, 100),
             requestCooldownSec: intEnv(env, 'REQUEST_COOLDOWN_SEC', 60, 1, 3600),
-            maxActiveRequests: 5,
             requestTtlDays: 14,
             // жильё: 7 дней в ленте, потом «Снято» (хозяин видит 90 дней), «Поднять» раз в 24 часа
             listingTtlDays: 7,
             listingWarnHours: 24,
             listingArchiveDays: 90,
             listingPurgeWarnDays: 7,
-            listingBumpHours: 24,
-            feedBottomRank: 30,
-            listingBottomRemindHours: 72,
             serviceTz: env.SERVICE_TZ || 'Europe/Moscow',
             maxListingsBytes: intEnv(env, 'MAX_LISTINGS_MB', 100, 5, 1000) * 1024 * 1024,
             // фото объявлений и развлечений лежат файлами в data/photos: общий потолок на диске (по умолчанию 5 ГБ)

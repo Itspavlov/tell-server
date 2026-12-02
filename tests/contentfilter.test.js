@@ -33,20 +33,17 @@ test('фильтр: обычные карточки проходят (парко
     assert.equal(checkContent('work', { title: 'Нужен повар', text: 'график 2/2, сайт cafe.ru' }).ok, true);
 });
 
-test('новый аккаунт: в первые сутки не больше двух карточек во всех разделах вместе', async () => {
+test('новый аккаунт: приветственное поднятие и кулдаун после первой публикации', async () => {
     const cfg = makeCfg();
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
     const invites = new InviteStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await invites.init();
     const r = await accounts.register('Новичок', 'correct horse 9');
     const id = (r.user || r.value.user || r.value).id;
-    assert.equal(invites.reserve(id, 'housing').ok, true);
-    assert.equal(invites.reserve(id, 'work').ok, true);
-    const third = invites.reserve(id, 'trips');
-    assert.equal(third.ok, false);
-    assert.equal(third.quota.newbie, true);
-    // через сутки лимит обычный
-    accounts.data.users[id].createdAt -= 25 * 3600 * 1000;
-    assert.equal(invites.reserve(id, 'trips').ok, true);
+    assert.equal(invites.cooldown(id).waitMs, 0);                 // сразу после регистрации публиковать можно
+    assert.equal(accounts.bumpCount(id), 1);                      // приветственное поднятие в топ
+    await invites.markPublished(id);
+    assert.ok(invites.cooldown(id).waitMs > 0);                   // 2 часа до следующей карточки
+    assert.equal(invites.countCards(id, {}), 0);
 });
 
 test('Telegram: удалить по кнопке снимает услугу и закрывает жалобы; чужой нажавший и неверный секрет отклоняются', async () => {

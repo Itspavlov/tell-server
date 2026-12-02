@@ -148,7 +148,6 @@ class ServiceStore {
 
     // Сроки (как у жилья)
     _ttl() { return (this.limits.listingTtlDays || 7) * DAY; }
-    _bumpWait() { return (this.limits.listingBumpHours || 24) * HOUR; }
     _pubAt(s) { return s.publishedAt || s.created; }
     _expires(s) { return this._pubAt(s) + this._ttl(); }
     _purgeAt(s) { return this._expires(s) + (this.limits.listingArchiveDays || 90) * DAY; }
@@ -159,7 +158,7 @@ class ServiceStore {
         const u = this.accounts.byId(s.ownerId);
         return {
             id: s.id, ownerId: s.ownerId, ownerName: u ? u.name : s.ownerName, verified: !!(u && u.verifs && u.verifs.services),
-            created: s.created, updated: s.updated, status: this.statusOf(s), publishedAt: this._pubAt(s), expires: this._expires(s), purgeAt: this._purgeAt(s), bumpAt: s.bumpedAt || 0,
+            created: s.created, updated: s.updated, status: this.statusOf(s), publishedAt: this._pubAt(s), expires: this._expires(s), purgeAt: this._purgeAt(s), topped: !!s.toppedAt, toppedAt: s.toppedAt || 0, variantOf: s.variantOf || null,
             title: s.title, text: full ? s.text : s.text.slice(0, 140), city: s.city,
             tag: s.tag, unit: s.unit, price: s.price, thumb: s.thumb || '', thumbW: s.thumbW || '', photoCount: s.photos.length,
             place: s.place || '', coords: s.coords || null, hasMapPhoto: !!s.mapPhoto,
@@ -173,11 +172,23 @@ class ServiceStore {
 
     // Лента: свежие сверху, только карточки в ленте. owner — карточки одного человека;
     // свои снятые карточки автор видит (в «Моих публикациях»), остальные — нет
+    // Порядок ленты: 5 самых новых, затем поднятые в топ (свежее поднятие выше), затем остальные.
+    // Для «Моих публикаций» (ownerId === viewerId) — просто по времени: поднятия там не важны.
+    _order(all) {
+        const sorted = all.slice().sort((a, b) => (b.updated - a.updated) || (a.id < b.id ? -1 : 1));
+        const head = sorted.slice(0, 5), rest = sorted.slice(5);
+        const topped = rest.filter(s => s.toppedAt).sort((a, b) => (b.toppedAt - a.toppedAt) || (a.id < b.id ? -1 : 1));
+        return head.concat(topped, rest.filter(s => !s.toppedAt));
+    }
+
+    // Лента: свежие сверху, только карточки в ленте. owner — карточки одного человека;
+    // свои снятые карточки автор видит (в «Моих публикациях»), остальные — нет
     list({ ownerId = '', limit = 60, viewerId = null } = {}) {
         const own = !!ownerId && ownerId === viewerId;
-        return Object.values(this.data.items).filter(s => !ownerId || s.ownerId === ownerId)
-            .filter(s => own || this.statusOf(s) === 'active')
-            .sort((a, b) => b.updated - a.updated).slice(0, limit).map(s => this._view(s, false, viewerId));
+        const filtered = Object.values(this.data.items).filter(s => !ownerId || s.ownerId === ownerId)
+            .filter(s => own || this.statusOf(s) === 'active');
+        const ordered = own ? filtered.sort((a, b) => b.updated - a.updated) : this._order(filtered);
+        return ordered.slice(0, limit).map(s => this._view(s, false, viewerId));
     }
     light(id, viewerId = null) { const s = typeof id === 'string' ? this.data.items[id] : null; return s ? this._view(s, false, viewerId) : null; }
     get(id, viewerId = null) { const s = typeof id === 'string' ? this.data.items[id] : null; return s ? this._view(s, true, viewerId) : null; }
@@ -196,13 +207,15 @@ class ServiceStore {
             s = id ? this.data.items[id] : null;
             if (id && !s) return fail('SERVICE_NOT_FOUND');
         }
-        if (!s && this.count(user.id) >= MAX_PER_USER) return fail('TOO_MANY_SERVICES');
         const prev = s ? JSON.parse(JSON.stringify(s)) : null;
         const added = JSON.stringify(c.value).length - (prev ? JSON.stringify(prev).length : 0);
         if (this.bytes + added > MAX_BYTES) return fail('LISTINGS_FULL');
         const t = this.now();
         if (!s) { s = { id: 's_' + crypto.randomBytes(8).toString('hex'), ownerId: user.id, ownerName: user.name, created: t, publishedAt: t }; this.data.items[s.id] = s; }
         Object.assign(s, c.value); s.updated = t; s.ownerName = user.name;
+        // связь с вариантом — только со своей карточкой (определяет сервер при создании)
+        const variantOf = payload && typeof payload.variantOf === 'string' ? payload.variantOf : null;
+        if (variantOf && this.data.items[variantOf] && this.data.items[variantOf].ownerId === user.id) s.variantOf = variantOf;
         const oldBytes = this.bytes; this.bytes += added;
         try { await this.file.save(this.data); }
         catch (e) {
@@ -215,32 +228,29 @@ class ServiceStore {
     }
 
     // «Поднять»: карточка встаёт наверх ленты без правок. Раз в 24 часа, срок в ленте не меняется.
-    async bump(user, id) {
+    // Поднятие в топ (за друга или приветственный бонус): карточка встаёт сразу после 5 самых новых.
+    async top(user, id, at) {
         const s = typeof id === 'string' ? this.data.items[id] : null;
         if (!s) return fail('SERVICE_NOT_FOUND');
         if (s.ownerId !== user.id) return fail('NOT_OWNER');
-        if (this.statusOf(s) !== 'active') return fail('LISTING_ARCHIVED', { message: 'Карточка снята с ленты. Опубликуйте её снова' });
-        const t = this.now(), wait = this._bumpWait();
-        if (s.bumpedAt && t - s.bumpedAt < wait) return fail('BUMP_WAIT', { message: 'Поднимать карточку можно раз в 24 часа', wait: Math.ceil((wait - (t - s.bumpedAt)) / 1000) });
-        const prev = { updated: s.updated, bumpedAt: s.bumpedAt };
-        s.updated = t; s.bumpedAt = t;
+        if (this.statusOf(s) !== 'active') return fail('LISTING_ARCHIVED', { message: 'Сначала верните карточку в ленту' });
+        const prev = s.toppedAt;
+        s.toppedAt = at || this.now();
         try { await this.file.save(this.data); }
-        catch (e) { s.updated = prev.updated; if (prev.bumpedAt === undefined) delete s.bumpedAt; else s.bumpedAt = prev.bumpedAt; return fail('STORE_UNAVAILABLE'); }
+        catch (e) { if (prev === undefined) delete s.toppedAt; else s.toppedAt = prev; return fail('STORE_UNAVAILABLE'); }
         return { ok: true, service: this._view(s, false, user.id) };
     }
 
     // «Опубликовать снова»: новые 7 дней в ленте и место наверху. У карточки, которая ещё в ленте, — не чаще раза в 24 часа.
+    // «Вернуть в ленту»: только для снятой карточки — новые 7 дней и место наверху. Поднятие сбрасывается.
     async republish(user, id) {
         const s = typeof id === 'string' ? this.data.items[id] : null;
         if (!s) return fail('SERVICE_NOT_FOUND');
         if (s.ownerId !== user.id) return fail('NOT_OWNER');
-        const t = this.now(), wait = this._bumpWait();
-        if (this.statusOf(s) === 'active') {
-            const gap = t - Math.max(this._pubAt(s), s.bumpedAt || 0);
-            if (gap < wait) return fail('BUMP_WAIT', { message: 'Опубликовать снова можно раз в 24 часа', wait: Math.ceil((wait - gap) / 1000) });
-        }
-        const prev = { publishedAt: s.publishedAt, updated: s.updated, bumpedAt: s.bumpedAt, life: s.life };
-        s.publishedAt = t; s.updated = t; s.bumpedAt = t; delete s.life;
+        if (this.statusOf(s) === 'active') return fail('SERVICE_ACTIVE', { message: 'Карточка и так в ленте' });
+        const t = this.now();
+        const prev = { publishedAt: s.publishedAt, updated: s.updated, toppedAt: s.toppedAt, life: s.life };
+        s.publishedAt = t; s.updated = t; delete s.life; delete s.toppedAt;
         try { await this.file.save(this.data); }
         catch (e) {
             for (const k of Object.keys(prev)) { if (prev[k] === undefined) delete s[k]; else s[k] = prev[k]; }

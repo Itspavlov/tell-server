@@ -163,7 +163,7 @@ test('подписка на поиск: новое объявление прив
     const notes = [];
     const h = createHandlers({ cfg: env.cfg, store: await makeStore(env.cfg), admin: createAdmin({ token: '', dataDir: env.cfg.dataDir, logger: silent }), accounts: env.accounts, listings: env.listings, searches, limiters: limiters(env.cfg), io: makeIo(), notifier: { notify: (ids, p) => notes.push({ ids, p }) }, logger: silent });
     const save = async (body) => { const r = res(); await h.listingSave(rq(env.host.token, { body }), r); await new Promise(x => setTimeout(x, 30)); return r; };
-    const first = await save({ ad: AD(), profile: { phone: '1', about: '', avatar: '' } });
+    const first = await save({ ad: { ...AD(), title: 'Студия для поиска' }, profile: { phone: '1', about: '', avatar: '' } });
     assert.equal(first.code, 200, JSON.stringify(first.body));
     assert.equal(notes.filter(n => n.p.kind === 'search').length, 1);
     const n = notes.find(x => x.p.kind === 'search');

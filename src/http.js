@@ -10,6 +10,8 @@ const { isOriginAllowed } = require('./config');
 const { fail } = require('./validate');
 const { nameKey } = require('./accounts');
 const { cleanFilter, matches: matchesFilter } = require('./searches');
+const { findDupe } = require('./dupes');
+const { MAX_CARDS, COOLDOWN_MS } = require('./invites');
 
 function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
     const ipOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
@@ -853,23 +855,75 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         };
     }
 
-    // ---------- лимиты публикаций и приглашения друзей ----------
+    // ---------- лимиты публикаций, дубли и приглашения друзей ----------
     const SECTION_TITLE = { housing: 'Жильё', work: 'Работа', trips: 'Поездки', services: 'Развлечения' };
     const isVerified = (user, sec) => !!(accounts && accounts.verifiedOf && accounts.verifiedOf(user.id, sec));
     const sectionOf = (raw) => (['housing', 'work', 'trips', 'services'].includes(raw) ? raw : 'housing');
     function paceFmt(sec) { const m = Math.ceil(sec / 60), h = Math.floor(m / 60), mm = m % 60; return h ? h + ' ч' + (mm ? ' ' + mm + ' мин' : '') : mm + ' мин'; }
-    function dailyLimit(res, q, wait) {
-        if (wait > 0) return res.status(429).json({ ok: false, code: 'PACE_WAIT', wait, message: `Следующую карточку в разделе «${SECTION_TITLE[q.section]}» можно опубликовать через ${paceFmt(wait)}. Так ваши объявления чаще остаются на виду`, quota: q });
-        const more = q.limit < 5 ? '. Пригласите друга: за каждого, кто зарегистрируется и опубликует карточку, лимит растёт на одну в день' : '. Это максимум, новые можно завтра';
-        if (q.newbie) return res.status(429).json({ ok: false, code: 'DAILY_LIMIT', message: 'Новым аккаунтам в первые сутки можно опубликовать до 2 карточек. Остальное можно будет завтра', quota: q });
-        return res.status(429).json({ ok: false, code: 'DAILY_LIMIT', message: `Сегодня в разделе «${SECTION_TITLE[q.section]}» вы уже опубликовали ${q.used} из ${q.limit}${more}`, quota: q });
+    // Кулдаун 2 часа общий на все разделы: проверяем только при создании новой карточки
+    function cooldownBlock(res, waitMs) {
+        return res.status(429).json({
+            ok: false, code: 'COOLDOWN', waitMs,
+            message: `Следующая публикация через ${paceFmt(Math.ceil(waitMs / 1000))}. Правка, «вернуть в ленту» и поднятие в топ работают сразу`
+        });
     }
-    // Друг опубликовал первую карточку: тому, кто пригласил, +1 к лимиту
+    function tooManyBlock(res, n) {
+        return res.status(409).json({
+            ok: false, code: 'TOO_MANY', cardsCount: n, maxCards: MAX_CARDS,
+            message: `У вас ${n} объявлений. Удалите одно или объедините варианты`
+        });
+    }
+    // Перед новой карточкой: кулдаун и 20 всего. Для правки, republish и поднятия не вызывается.
+    function publishCheck(res, user) {
+        if (!invites) return true;
+        const cd = invites.cooldown(user.id);
+        if (cd.waitMs > 0) { cooldownBlock(res, cd.waitMs); return false; }
+        const n = invites.countCards(user.id, { listings, requests, services });
+        if (n >= MAX_CARDS) { tooManyBlock(res, n); return false; }
+        return true;
+    }
+    // Похожие карточки одного автора (точный дубль, похожее, вариант рядом на карте)
+    const dupeCards = (kind, user) => {
+        try {
+            if (kind === 'listing' && listings) {
+                return listings.raws().filter(l => l.ownerId === user.id).map(l => ({ id: l.id, title: l.ad.title, location: l.ad.location, priceNum: l.ad.priceNum, price: l.ad.price, coords: l.ad.coords, createdAt: l.created }));
+            }
+            if (kind === 'request' && requests && requests.data && requests.data.requests) {
+                return Object.values(requests.data.requests)
+                    .filter(r => r.ownerId === user.id && (!requests._status || requests._status(r) === 'active'))
+                    .map(r => ({
+                        id: r.id,
+                        // у запросов жилья заголовка нет: сравниваем категорию, город и район
+                        title: (r.section || 'housing') === 'housing' ? [r.category, r.city, r.district].filter(Boolean).join(' ') : r.title,
+                        location: r.city, priceNum: r.budget, coords: r.coords, createdAt: r.created
+                    }));
+            }
+            if (kind === 'service' && services) {
+                return Object.values(services.data.items).filter(s => s.ownerId === user.id && services.statusOf(s) === 'active')
+                    .map(s => ({ id: s.id, title: s.title, location: s.city || s.place, priceNum: s.price, coords: s.coords, createdAt: s.created }));
+            }
+        } catch (e) { logger.warn?.(`dupes ${kind}: ${e && e.message}`); }
+        return [];
+    };
+    // Ответ, если нашли дубль. null — можно создавать (для варианта вернём id родителя)
+    function dupeBlock(res, d, body, card) {
+        if (!d) return { variantOf: null };
+        if (d.exact) {
+            res.status(409).json({ ok: false, code: 'DUPLICATE_EXACT', existingId: d.exact.card.id, message: 'Такое объявление уже есть' });
+            return null;
+        }
+        if (d.similar && !(body && body.force === true)) {
+            res.status(409).json({ ok: false, code: 'DUPLICATE_SIMILAR', existingId: d.similar.card.id, existingTitle: d.similar.card.title, message: 'Похоже на ваше объявление' });
+            return null;
+        }
+        return { variantOf: d.variant ? d.variant.card.id : null };
+    }
+    // Друг опубликовал первую карточку: тому, кто пригласил, растёт шкала друзей (5 → поднятие в топ)
     async function afterPublish(user) {
         if (!invites) return;
         try {
             const q = await invites.qualify(user.id);
-            if (q && q.counted && notifier) notifier.notify([q.inviterId], { kind: 'invite', title: 'Друг опубликовал карточку', body: user.name + ': ваш лимит публикаций вырос на одну в день', open: 'profile', tag: 'inv-' + user.id });
+            if (q && q.bump && notifier) notifier.notify([q.inviterId], { kind: 'invite', title: 'Поднятие в топ!', body: user.name + ': засчитан друг — у вас новое поднятие в топ', open: 'profile', tag: 'inv-' + user.id });
         } catch (e) { logger.warn?.(`invites qualify: ${e && e.message}`); }
     }
 
@@ -878,8 +932,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const user = needUser(req, res); if (!user) return;
         const code = await invites.ensureCode(user.id);
         if (!code) return res.status(503).json({ ok: false, code: 'STORE_UNAVAILABLE', message: 'Попробуйте позже' });
-        const friends = invites.friendsOf(user.id);
-        res.json({ ok: true, code, friends, counted: invites.bonus(user.id), maxFriends: 5, base: 1, cap: 5, limit: invites.limitFor(user.id), quotas: invites.allQuotas(user.id) });
+        res.json({ ok: true, code, friends: invites.friendsOf(user.id), ...invites.state(user.id, { listings, requests, services }) });
     }
 
     // ---------- объявления ----------
@@ -976,23 +1029,31 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const rl = limiters.requestWrite.hit(user.id);
         if (!rl.ok) return limited(res, rl);
         if (!carPhotosOk(user, req.body)) return res.status(400).json(fail('IMAGE_INVALID'));
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
         {
-            const b = req.body && typeof req.body === 'object' ? req.body : {};
-            const c = checkContent(sectionOf(b.section), { title: b.title, text: b.text });
+            const c = checkContent(sectionOf(body.section), { title: body.title, text: body.text });
             if (!c.ok) return res.status(400).json(c);
         }
-        const hold = invites ? invites.reserve(user.id, sectionOf(req.body && req.body.section), { verified: isVerified(user, sectionOf(req.body && req.body.section)), pace: (req.body && req.body.kind || 'seek') !== 'seek' }) : null;
-        if (hold && !hold.ok) return dailyLimit(res, hold.quota, hold.wait);
-        const r = await requests.create(user, req.body);
-        if (!r.ok) { if (hold) hold.undo(); return requestFail(res, r); }
-        if (invites) { await invites.flush(); await afterPublish(user); }
+        // новая карточка: кулдаун 2 ч и 20 всего (правка и «вернуть в ленту» это не проверяют)
+        if (publishCheck(res, user) === false) return;
+        // дубли и вариант рядом на карте
+        const card = {
+            title: sectionOf(body.section) === 'housing' ? [body.category, body.city, body.district].filter(Boolean).join(' ') : body.title,
+            location: body.city, priceNum: body.budget, coords: body.coords, createdAt: Date.now()
+        };
+        const verdict = dupeBlock(res, findDupe(card, dupeCards('request', user)), body);
+        if (!verdict) return;
+        const payload = verdict.variantOf ? { ...body, variantOf: verdict.variantOf } : body;
+        const r = await requests.create(user, payload);
+        if (!r.ok) return requestFail(res, r);
+        if (invites) { await invites.markPublished(user.id); await invites.flush(); await afterPublish(user); }
         // Непроверенный автор: любая карточка ждёт модератора, кроме «ищу» (ищу жильё, работу, поездку: это люди, а не объявления)
-        const rsec = sectionOf(req.body && req.body.section);
+        const rsec = sectionOf(body.section);
         const held = r.request.kind !== 'seek' ? await holdForReview('request', r.request.id, user, { title: r.request.title || r.request.text, price: r.request.budget ? r.request.budget + ' ₽' : '', text: r.request.text, section: rsec, offer: r.request.kind === 'offer' }) : false;
         io.emit('request-changed', { id: r.request.id });
         const found = listings ? requests.countMatches(requests.data.requests[r.request.id], listings) : 0;
         const alike = listings ? requests.countSimilar(requests.data.requests[r.request.id], listings) : 0;
-        res.json({ ok: true, request: r.request, cooldown: r.cooldown, matches: found, similar: alike, ...(held ? { held: true, message: HOLD_MSG } : {}) });
+        res.json({ ok: true, request: r.request, matches: found, similar: alike, ...(held ? { held: true, message: HOLD_MSG } : {}) });
     }
 
     function requestMatches(req, res) {
@@ -1115,15 +1176,55 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     }
 
     // Карточки «Работы», «Поездок», «Развлечений»: «Поднять» (раз в 24 часа) и «Опубликовать снова» (новые 7 дней)
-    async function requestBump(req, res) {
+    // ---------- поднятие в топ (за друга или приветственный бонус) ----------
+    // Общее для жилья, карточек и развлечений: тратим одно поднятие и ставим карточку сразу после 5 новых.
+    async function doTop(user, id, kind, res) {
+        if (!invites) return res.status(404).json({ error: 'Not found' });
+        if (invites.accounts.bumpCount(user.id) <= 0) {
+            return res.status(409).json({ ok: false, code: 'NO_BUMPS', message: 'Поднятий нет. Пригласите друзей: 5 друзей — одно поднятие в топ' });
+        }
+        const call = {
+            listing: listings && (() => listings.top(user, id)),
+            request: requests && (() => requests.top(user, id)),
+            service: services && (() => services.top(user, id))
+        }[kind];
+        if (!call) return res.status(400).json({ ok: false, code: 'BAD_REQUEST' });
+        const r = await call();
+        if (!r.ok) {
+            const code = r.code === 'LISTING_NOT_FOUND' || r.code === 'REQUEST_NOT_FOUND' || r.code === 'SERVICE_NOT_FOUND' ? 404
+                : (r.code === 'LISTING_ARCHIVED' || r.code === 'REQUEST_CLOSED' || r.code === 'NOT_OWNER') ? 409 : 400;
+            return res.status(code).json({ ok: false, code: r.code, message: r.message || 'Не удалось поднять' });
+        }
+        const spent = await invites.spendBump(user.id);
+        const b = spent && spent.spent ? spent.spent : null;
+        await invites.auditTop(user.id, id, b ? b.source : 'friend', b ? b.friendId : null);
+        const key = kind === 'listing' ? 'listing' : kind === 'request' ? 'request' : 'service';
+        io.emit(kind === 'request' ? 'request-changed' : 'listing-changed', { id });
+        res.json({
+            ok: true, [key]: r[key], granted: !!(spent && spent.granted),
+            state: invites.state(user.id, { listings, requests, services })
+        });
+    }
+    async function requestTop(req, res) {
         if (!requests) return res.status(404).json({ error: 'Not found' });
         const user = needUser(req, res); if (!user) return;
         const rl = limiters.requestWrite.hit(user.id);
         if (!rl.ok) return limited(res, rl);
-        const r = await requests.bump(user, req.params.id);
-        if (!r.ok) return requestFail(res, r);
-        io.emit('request-changed', { id: r.request.id });
-        res.json({ ok: true, request: r.request });
+        await doTop(user, req.params.id, 'request', res);
+    }
+    async function serviceTop(req, res) {
+        if (!services) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.serviceWrite.hit(user.id);
+        if (!rl.ok) return limited(res, rl);
+        await doTop(user, req.params.id, 'service', res);
+    }
+    async function listingTop(req, res) {
+        if (!listings) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.listingSave.hit(user.id);
+        if (!rl.ok) return limited(res, rl);
+        await doTop(user, req.params.id, 'listing', res);
     }
     async function requestRepublish(req, res) {
         if (!requests) return res.status(404).json({ error: 'Not found' });
@@ -1263,21 +1364,28 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (!rl.ok) return limited(res, rl);
         if (!walkOk(user, req.body)) return res.status(400).json(fail('IMAGE_INVALID'));
         const isNewAd = !(req.body && typeof req.body.id === 'string' && req.body.id);
+        const b = req.body && req.body.ad && typeof req.body.ad === 'object' ? req.body.ad : {};
         {   // явный мусор («продам машину» в «Жилье», мат, спам, нереальная цена) не публикуем
-            const b = req.body && req.body.ad && typeof req.body.ad === 'object' ? req.body.ad : {};   // объявление лежит в body.ad
             const long = Array.isArray(b.terms) && b.terms.some(t => t && t.l === 'Срок аренды' && /длит/i.test(String(t.v || '')));
             const c = checkContent('housing', { title: b.title, text: b.description, priceNum: b.priceNum, long });
             if (!c.ok) return res.status(400).json(c);
         }
-        const hold = invites && isNewAd ? invites.reserve(user.id, 'housing', { verified: isVerified(user, 'housing') }) : null;
-        if (hold && !hold.ok) return dailyLimit(res, hold.quota, hold.wait);
-        const r = await listings.save(user, req.body);
-        if (!r.ok) { if (hold) hold.undo(); return listingFail(res, r); }
-        if (invites && r.created) { await invites.flush(); await afterPublish(user); }
+        // новая карточка: кулдаун 2 ч и 20 всего (правка и «вернуть в ленту» это не проверяют)
+        let verdict = { variantOf: null };
+        if (isNewAd) {
+            if (publishCheck(res, user) === false) return;
+            const card = { title: b.title, location: b.location, priceNum: b.priceNum, price: b.price, coords: b.coords, createdAt: Date.now() };
+            verdict = dupeBlock(res, findDupe(card, dupeCards('listing', user)), req.body && req.body.ad ? req.body : req.body);
+            if (!verdict) return;
+        }
+        const payload = verdict.variantOf ? { ...req.body, variantOf: verdict.variantOf } : req.body;
+        const r = await listings.save(user, payload);
+        if (!r.ok) return listingFail(res, r);
+        if (invites && r.created) { await invites.markPublished(user.id); await invites.flush(); await afterPublish(user); }
         // первая карточка нового автора ждёт одобрения модератора (в Telegram)
         const held = r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }) : false;
         io.emit('listing-changed', { id: r.listing.id });
-        res.json({ ok: true, listing: r.listing, quota: invites ? invites.quota(user.id, 'housing') : r.quota, ...(held ? { held: true, message: HOLD_MSG } : {}) });
+        res.json({ ok: true, listing: r.listing, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
         // подписчикам на поиск: только о новых объявлениях
         if (searches && notifier && r.created && !held) {
             const full = listings.get(r.listing.id);
@@ -1302,13 +1410,6 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         }
     }
 
-    // «Сегодня опубликовано: 2 из 3»
-    function listingQuota(req, res) {
-        if (!listings) return res.status(404).json({ error: 'Not found' });
-        const user = accounts && accounts.authenticate(bearer(req));
-        if (!user) return res.status(401).json({ ok: false, code: 'AUTH_REQUIRED', message: 'Нужно войти в аккаунт' });
-        res.json({ ok: true, quota: invites ? invites.quota(user.id, 'housing') : listings.quota(user.id) });
-    }
 
     async function listingDelete(req, res) {
         if (!listings) return res.status(404).json({ error: 'Not found' });
@@ -1559,31 +1660,29 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const rl = limiters.serviceWrite.hit(user.id);
         if (!rl.ok) return limited(res, rl);
         const isNewSvc = !(req.body && typeof req.body.id === 'string' && req.body.id);
+        const b = req.body && typeof req.body === 'object' ? req.body : {};
         {
-            const b = req.body && typeof req.body === 'object' ? req.body : {};
             const c = checkContent('services', { title: b.title, text: b.text });
             if (!c.ok) return res.status(400).json(c);
         }
-        const hold = invites && isNewSvc ? invites.reserve(user.id, 'services', { verified: isVerified(user, 'services') }) : null;
-        if (hold && !hold.ok) return dailyLimit(res, hold.quota, hold.wait);
-        const r = await services.save(user, req.body);
-        if (!r.ok) { if (hold) hold.undo(); return serviceFail(res, r); }
-        if (invites && r.created) { await invites.flush(); await afterPublish(user); }
-        const held = r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }) : false;
-        res.json({ ok: true, service: r.service, created: r.created, ...(held ? { held: true, message: HOLD_MSG } : {}) });
-    }
-
-    async function serviceBump(req, res) {
-        if (!services) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.serviceWrite.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        const r = await services.bump(user, req.params.id);
+        // новая карточка: кулдаун 2 ч и 20 всего (правка и «вернуть в ленту» это не проверяют)
+        let verdict = { variantOf: null };
+        if (isNewSvc) {
+            if (publishCheck(res, user) === false) return;
+            const card = { title: b.title, location: b.city || b.place, priceNum: b.price, coords: b.coords, createdAt: Date.now() };
+            verdict = dupeBlock(res, findDupe(card, dupeCards('service', user)), b);
+            if (!verdict) return;
+        }
+        const payload = verdict.variantOf ? { ...b, variantOf: verdict.variantOf } : b;
+        const r = await services.save(user, payload);
         if (!r.ok) return serviceFail(res, r);
-        res.json({ ok: true, service: r.service });
+        if (invites && r.created) { await invites.markPublished(user.id); await invites.flush(); await afterPublish(user); }
+        const held = r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }) : false;
+        res.json({ ok: true, service: r.service, created: r.created, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
     }
 
-    // «Опубликовать снова»: новые 7 дней в ленте
+
+    // «Вернуть в ленту»: снятая карточка развлечения получает новые 7 дней и место наверху
     async function serviceRepublish(req, res) {
         if (!services) return res.status(404).json({ error: 'Not found' });
         const user = needUser(req, res); if (!user) return;
@@ -1848,27 +1947,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     }
 
     // «Обновить все»: все мои объявления разом (снятые — снова в ленту, активные — если прошли сутки)
-    async function listingsRefreshAll(req, res) {
-        if (!listings) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.listingSave.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        const r = await listings.refreshAll(user);
-        if (!r.ok) return listingFail(res, r);
-        if (r.done) io.emit('listing-changed', {});
-        res.json({ ok: true, done: r.done, skipped: r.skipped });
-    }
 
-    async function listingBump(req, res) {
-        if (!listings) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.listingSave.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        const r = await listings.bump(user, req.params.id);
-        if (!r.ok) return listingFail(res, r);
-        io.emit('listing-changed', { id: r.listing.id });
-        res.json({ ok: true, listing: r.listing });
-    }
+
 
     async function adminServices(req, res) {
         if (!services) return res.status(404).json({ error: 'Not found' });
@@ -1929,7 +2009,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceBump, serviceRepublish, serviceDelete, requestBump, requestRepublish, listingBump, listingsMine, listingRepublish, listingsRefreshAll, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, listingQuota, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceTop, serviceRepublish, serviceDelete, requestTop, requestRepublish, listingTop, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
 function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push, pushStore, notifier, logger }) {
@@ -2039,7 +2119,6 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.get('/api/listings', h.listingsList);
     app.get('/api/listings/map', h.listingsMap);
     app.get('/api/listings/mine', h.listingsMine);
-    app.get('/api/listings/quota', h.listingQuota);
     app.get('/api/invites/me', h.invitesMe);
     app.get('/api/listings/:id', h.listingGet);
     app.get('/api/listings/:id/reviews', h.reviewsList);
@@ -2047,10 +2126,9 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/reviews/:id/reply', express.json({ limit: '2kb' }), h.reviewReply);
     app.delete('/api/reviews/:id', h.reviewDelete);
     app.post('/api/listings', express.json({ limit: '10mb' }), h.listingSave);
-    app.post('/api/listings/:id/bump', express.json({ limit: '1kb' }), h.listingBump);
-    app.post('/api/listings/mine/refresh', express.json({ limit: '1kb' }), h.listingsRefreshAll);
     app.post('/api/listings/:id/busy', express.json({ limit: '20kb' }), h.listingBusy);
     app.post('/api/listings/:id/republish', express.json({ limit: '1kb' }), h.listingRepublish);
+    app.post('/api/listings/:id/top', express.json({ limit: '1kb' }), h.listingTop);
     app.post('/api/listings/:id/confirm', express.json({ limit: '1kb' }), h.listingConfirm);
     app.post('/api/listings/:id/auto', express.json({ limit: '1kb' }), h.listingAuto);
     app.get('/api/dviz', h.dvizList);
@@ -2063,8 +2141,8 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.get('/api/services', h.servicesList);
     app.get('/api/services/:id', h.serviceGet);
     app.post('/api/services', express.json({ limit: '3mb' }), h.serviceSave);
-    app.post('/api/services/:id/bump', express.json({ limit: '1kb' }), h.serviceBump);
     app.post('/api/services/:id/republish', express.json({ limit: '1kb' }), h.serviceRepublish);
+    app.post('/api/services/:id/top', express.json({ limit: '1kb' }), h.serviceTop);
     app.delete('/api/services/:id', h.serviceDelete);
     app.delete('/api/listings/:id', h.listingDelete);
     app.get('/api/notifications', h.inboxList);
@@ -2080,8 +2158,8 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/requests/:id/offers/:oid/reject', express.json({ limit: '1kb' }), h.requestOfferReject);
     app.post('/api/requests', express.json({ limit: '8kb' }), h.requestCreate);
     app.post('/api/requests/:id/notify', express.json({ limit: '1kb' }), h.requestNotify);
-    app.post('/api/requests/:id/bump', express.json({ limit: '1kb' }), h.requestBump);
     app.post('/api/requests/:id/republish', express.json({ limit: '1kb' }), h.requestRepublish);
+    app.post('/api/requests/:id/top', express.json({ limit: '1kb' }), h.requestTop);
     app.post('/api/requests/:id/status', express.json({ limit: '2kb' }), h.requestStatus);
     app.post('/api/requests/:id', express.json({ limit: '8kb' }), h.requestEdit);
     app.delete('/api/requests/:id', h.requestDelete);

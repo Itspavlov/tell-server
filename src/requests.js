@@ -162,15 +162,21 @@ class RequestStore {
     _pubAt(r) { return r.publishedAt || r.created; }
     _expires(r) { return this._pubAt(r) + this._ttlOf(r); }
     _purgeAt(r) { return this._expires(r) + (this._isCard(r) ? (this.limits.listingArchiveDays || 90) : 60) * DAY; }
-    _bumpWait() { return (this.limits.listingBumpHours || 24) * HOUR; }
-    _top(r) { return Math.max(this._pubAt(r), r.bumpedAt || 0); }          // место в ленте: свежие и поднятые сверху
     _status(r) { return r.status === 'active' && this.now() > this._expires(r) ? 'expired' : r.status; }
+
+    // Порядок ленты: 5 самых новых, затем поднятые в топ (свежее поднятие выше), затем остальные
+    _order(all) {
+        const sorted = all.slice().sort((a, b) => (this._pubAt(b) - this._pubAt(a)) || (a.id < b.id ? -1 : 1));
+        const head = sorted.slice(0, 5), rest = sorted.slice(5);
+        const topped = rest.filter(r => r.toppedAt).sort((a, b) => (b.toppedAt - a.toppedAt) || (a.id < b.id ? -1 : 1));
+        return head.concat(topped, rest.filter(r => !r.toppedAt));
+    }
 
     _view(r, viewerId) {
         return {
             id: r.id, ownerId: r.ownerId, ownerName: r.ownerName, created: r.created, updated: r.updated,
             expires: this._expires(r), status: this._status(r), mine: viewerId === r.ownerId,
-            publishedAt: this._pubAt(r), top: this._top(r), bumpAt: r.bumpedAt || 0, purgeAt: this._purgeAt(r),
+            publishedAt: this._pubAt(r), topped: !!r.toppedAt, toppedAt: r.toppedAt || 0, variantOf: r.variantOf || null, purgeAt: this._purgeAt(r),
             section: r.section || 'housing', kind: r.kind || 'seek', title: r.title || '', category: r.category, city: r.city, district: r.district, dateFrom: r.dateFrom, dateTo: r.dateTo,
             guests: r.guests, budget: r.budget, negotiable: !!r.negotiable, pets: !!r.pets, sea: Number(r.sea) || 0, text: r.text, notify: r.notify !== false,
             photos: Array.isArray(r.photos) ? r.photos : [],
@@ -193,16 +199,14 @@ class RequestStore {
 
     list({ viewerId = null, status = 'active', category = '', city = '', mine = false, limit = 100, section = '', kind = '' } = {}) {
         const c = String(city || '').trim().toLowerCase();
-        return Object.values(this.data.requests)
+        const filtered = Object.values(this.data.requests)
             .filter(r => !mine || r.ownerId === viewerId)
             .filter(r => status === 'all' || this._status(r) === status)
             .filter(r => !category || r.category === category)
             .filter(r => !section || (r.section || 'housing') === section)
             .filter(r => !kind || (r.kind || 'seek') === kind)
-            .filter(r => !c || (r.city || '').toLowerCase().includes(c))
-            .sort((a, b) => this._top(b) - this._top(a))       // порядок задаёт время публикации и «Поднять»; правки не поднимают
-            .slice(0, Math.min(200, limit))
-            .map(r => this._view(r, viewerId));
+            .filter(r => !c || (r.city || '').toLowerCase().includes(c));
+        return this._order(filtered).slice(0, Math.min(200, limit)).map(r => this._view(r, viewerId));
     }
 
     get(id, viewerId) { const r = typeof id === 'string' ? this.data.requests[id] : null; return r ? this._view(r, viewerId) : null; }
@@ -211,27 +215,24 @@ class RequestStore {
         const t = this.now();
         const c = cleanRequest(raw, this.dayOf(t));
         if (!c.ok) return c;
-        const wait = this.cooldown(user.id);
-        if (wait > 0) return fail('REQUEST_WAIT', { wait });
         const mineActive = Object.values(this.data.requests).filter(r => r.ownerId === user.id && this._status(r) === 'active');
         const s = sig(c.value);
-        if (mineActive.some(r => r.sig === s)) return fail('REQUEST_DUPLICATE');
-        if (mineActive.length >= (this.limits.maxActiveRequests || 5)) return fail('TOO_MANY_REQUESTS');
+        if (mineActive.some(r => r.sig === s)) return fail('REQUEST_DUPLICATE');   // та же карточка уже висит
 
-        // учёт лимита синхронно, до сохранения
         const id = 'r_' + crypto.randomBytes(8).toString('hex');
-        const prevLast = this.data.lastPost[user.id];
-        this.data.lastPost[user.id] = t;
         const r = { id, ownerId: user.id, ownerName: user.name, created: t, updated: t, status: 'active', sig: s, notify: true, notified: [], ...c.value };
+        // связь с вариантом — только со своей карточкой (определяет сервер при создании)
+        const variantOf = raw && typeof raw.variantOf === 'string' ? raw.variantOf : null;
+        if (variantOf && this.data.requests[variantOf] && this.data.requests[variantOf].ownerId === user.id) r.variantOf = variantOf;
+        this.data.lastPost[user.id] = t;
         this.data.requests[id] = r;
         try { await this.file.save(this.data); }
         catch (e) {
-            delete this.data.requests[id];
-            if (prevLast === undefined) delete this.data.lastPost[user.id]; else this.data.lastPost[user.id] = prevLast;
+            delete this.data.requests[id]; delete this.data.lastPost[user.id];
             this.logger.error?.(`requests: ${e.code || e.message}`);
             return fail('STORE_UNAVAILABLE');
         }
-        return { ok: true, request: this._view(r, user.id), cooldown: this.cooldown(user.id) };
+        return { ok: true, request: this._view(r, user.id) };
     }
 
     // Правка: без лимита и без подъёма в ленте
@@ -265,39 +266,33 @@ class RequestStore {
     }
 
     // «Поднять»: карточка раздела встаёт наверх ленты. Раз в 24 часа, срок в ленте не меняется.
-    async bump(user, id) {
+    // Поднятие в топ (за друга или приветственный бонус): карточка встаёт сразу после 5 самых новых.
+    async top(user, id, at) {
         const r = typeof id === 'string' ? this.data.requests[id] : null;
         if (!r) return fail('REQUEST_NOT_FOUND');
         if (r.ownerId !== user.id) return fail('NOT_OWNER');
         if (!this._isCard(r)) return fail('BAD_REQUEST');
-        if (this._status(r) !== 'active') return fail('REQUEST_CLOSED', { message: 'Карточка снята с ленты. Опубликуйте её снова' });
-        const t = this.now(), wait = this._bumpWait();
-        if (r.bumpedAt && t - r.bumpedAt < wait) return fail('BUMP_WAIT', { message: 'Поднимать карточку можно раз в 24 часа', wait: Math.ceil((wait - (t - r.bumpedAt)) / 1000) });
-        const prev = r.bumpedAt;
-        r.bumpedAt = t;
+        if (this._status(r) !== 'active') return fail('REQUEST_CLOSED', { message: 'Сначала верните карточку в ленту' });
+        const prev = r.toppedAt;
+        r.toppedAt = at || this.now();
         try { await this.file.save(this.data); }
-        catch (e) { if (prev === undefined) delete r.bumpedAt; else r.bumpedAt = prev; return fail('STORE_UNAVAILABLE'); }
+        catch (e) { if (prev === undefined) delete r.toppedAt; else r.toppedAt = prev; return fail('STORE_UNAVAILABLE'); }
         return { ok: true, request: this._view(r, user.id) };
     }
 
     // «Опубликовать снова»: снятая (или закрытая) карточка возвращается в ленту на новый срок и встаёт наверх.
     // Дневной лимит не тратится. У карточки, которая ещё в ленте, — не чаще раза в 24 часа.
+    // «Вернуть в ленту»: только для снятой или закрытой карточки — новый срок и место наверху.
+    // Лимиты и кулдаун не тратятся; поднятие в топ сбрасывается.
     async republish(user, id) {
         const r = typeof id === 'string' ? this.data.requests[id] : null;
         if (!r) return fail('REQUEST_NOT_FOUND');
         if (r.ownerId !== user.id) return fail('NOT_OWNER');
         if (!this._isCard(r)) return fail('BAD_REQUEST');
-        const t = this.now(), wait = this._bumpWait(), wasActive = this._status(r) === 'active';
-        if (wasActive) {
-            const gap = t - this._top(r);
-            if (gap < wait) return fail('BUMP_WAIT', { message: 'Опубликовать снова можно раз в 24 часа', wait: Math.ceil((wait - gap) / 1000) });
-        } else {
-            const mineActive = Object.values(this.data.requests).filter(x => x.id !== id && x.ownerId === user.id && this._status(x) === 'active');
-            if (mineActive.some(x => x.sig === r.sig)) return fail('REQUEST_DUPLICATE');
-            if (mineActive.length >= (this.limits.maxActiveRequests || 5)) return fail('TOO_MANY_REQUESTS');
-        }
-        const prev = { status: r.status, publishedAt: r.publishedAt, bumpedAt: r.bumpedAt, life: r.life, updated: r.updated };
-        r.status = 'active'; r.publishedAt = t; r.bumpedAt = t; r.updated = t; delete r.life;
+        if (this._status(r) === 'active') return fail('REQUEST_ACTIVE', { message: 'Карточка и так в ленте' });
+        const t = this.now();
+        const prev = { status: r.status, publishedAt: r.publishedAt, toppedAt: r.toppedAt, life: r.life, updated: r.updated };
+        r.status = 'active'; r.publishedAt = t; r.updated = t; delete r.life; delete r.toppedAt;
         try { await this.file.save(this.data); }
         catch (e) {
             for (const k of Object.keys(prev)) { if (prev[k] === undefined) delete r[k]; else r[k] = prev[k]; }

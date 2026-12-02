@@ -22,7 +22,7 @@ function dayKey(ts, tz) {
 function inWinter(ts, tz) { const m = Number(dayKey(ts, tz).slice(5, 7)); return m >= 10 || m <= 4; }
 
 const CATEGORIES = ['apartment', 'house', 'hotel', 'room', 'guest'];
-const MAX_PER_USER = 20;
+const MAX_PER_USER = 20;   // оставлено для совместимости: настоящий лимит (20 карточек на все разделы) считает invites
 const MAX_PHOTOS = 6;
 const MAX_UNITS = 9;         // дополнительных вариантов (номеров, домиков); сама карточка — первый вариант, всего до 10
 const UNIT_PHOTOS = 8;       // фото одного варианта
@@ -187,7 +187,6 @@ class ListingStore {
 
     // Сроки жизни карточки (всё берётся из настроек, но есть значения по умолчанию)
     _ttl() { return (this.limits.listingTtlDays || 7) * DAY; }
-    _bumpWait() { return (this.limits.listingBumpHours || 24) * HOUR; }
     _archiveTtl() { return (this.limits.listingArchiveDays || 90) * DAY; }
     _askEvery() { return (this.limits.winterAskDays || 30) * DAY; }      // как часто спрашиваем «цены и даты актуальны?»
     _askRemind() { return (this.limits.winterRemindDays || 2) * DAY; }   // напоминание, если не ответили
@@ -330,7 +329,7 @@ class ListingStore {
             id: l.id, ownerId: l.ownerId, created: l.created, updated: l.updated, edited: l.editedAt || 0,
             status: this.statusOf(l), publishedAt: this._pubAt(l), expires: this._expires(l),
             ...(this._isActive(l) ? {} : { purgeAt: this._purgeAt(l) }),
-            bumpAt: l.bumpedAt ? l.bumpedAt + this._bumpWait() : 0,
+            topped: !!l.toppedAt, toppedAt: l.toppedAt || 0, variantOf: l.variantOf || null,
             autoWinter: !!l.autoWinter, winterAsk: l.askAt ? l.askAt + this._askHide() : 0, hiddenAt: l.hiddenAt || 0,
             type: a.type, category: a.category || 'apartment', title: a.title, priceNum: a.priceNum, price: a.price,
             location: a.location, description: a.description,
@@ -353,19 +352,16 @@ class ListingStore {
         };
     }
 
-    // Сколько новых объявлений аккаунт опубликовал сегодня. Удаление счётчик не уменьшает.
-    quota(userId) {
-        const limit = this.limits.dailyListings || 3;
-        const day = dayKey(this.now(), this.limits.serviceTz);
-        const q = this.data.quota[userId];
-        const used = q && q.day === day ? q.n : 0;
-        return { used, limit, left: Math.max(0, limit - used), day };
-    }
-
-    // Лента: только то, что не снято, свежее поднятие выше
+    // Лента: только то, что не снято. Сверху 5 самых новых, затем поднятые в топ (свежее поднятие выше),
+    // затем все остальные по времени. Так поднятие никогда не поднимает выше 6-го места.
     _feed() {
-        return Object.values(this.data.listings).filter(l => this._isActive(l)).sort((a, b) =>
-            (b.updated - a.updated) || ((b.bumpedAt || 0) - (a.bumpedAt || 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        const all = Object.values(this.data.listings).filter(l => this._isActive(l)).sort((a, b) =>
+            (b.updated - a.updated) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        const head = all.slice(0, 5);
+        const rest = all.slice(5);
+        const topped = rest.filter(l => l.toppedAt).sort((a, b) => (b.toppedAt - a.toppedAt) || (a.id < b.id ? -1 : 1));
+        const plain = rest.filter(l => !l.toppedAt);
+        return head.concat(topped, plain);
     }
 
     // Страница ленты: новые сверху (при равных метках выше поднятое). before — id последнего полученного объявления.
@@ -457,22 +453,15 @@ class ListingStore {
         }
 
         const mine = Object.values(this.data.listings).filter(x => x.ownerId === user.id).length;
-        if (!l && mine >= MAX_PER_USER) return fail('TOO_MANY_LISTINGS');
+        if (!l && mine >= 999) return fail('TOO_MANY_LISTINGS');   // страховка: настоящий лимит (20 карточек) считает invites
 
         const prev = l ? JSON.parse(JSON.stringify(l)) : null;
         const added = JSON.stringify(c.value).length - (prev ? JSON.stringify({ ad: prev.ad, owner: prev.owner }).length : 0);
         if (this.bytes + added > this.limits.maxListingsBytes) return fail('LISTINGS_FULL');
 
-        // Дневной лимит: проверка и учёт идут синхронно (до первого await),
-        // поэтому параллельные запросы не пробьют лимит
         const isNew = !l;
-        let quotaPrev;
-        if (isNew) {
-            const q = this.quota(user.id);
-            if (q.left <= 0) return fail('DAILY_LIMIT', { quota: q });
-            quotaPrev = this.data.quota[user.id];
-            this.data.quota[user.id] = { day: q.day, n: q.used + 1 };
-        }
+        // связь с вариантом — только со своей карточкой (задаёт сервер при создании)
+        const variantOf = payload && typeof payload.variantOf === 'string' ? payload.variantOf : null;
 
         const t = this.now();
         if (!l) {
@@ -480,6 +469,10 @@ class ListingStore {
             this.data.listings[l.id] = l;
         } else {
             l.editedAt = t;      // правка не поднимает карточку в ленте и не продлевает срок: для этого есть «Поднять» и «Опубликовать снова»
+        }
+        if (variantOf) {
+            const parent = this.data.listings[variantOf];
+            if (parent && parent.ownerId === user.id) l.variantOf = variantOf;
         }
         l.ad = c.value.ad; l.owner = c.value.owner; l.ownerName = user.name;
         // автопродление на зиму: включить можно только с 1 октября по 30 апреля, выключить — всегда
@@ -496,26 +489,24 @@ class ListingStore {
         try { await this.file.save(this.data); }
         catch (e) {
             this.bytes = oldBytes;
-            if (isNew) { if (quotaPrev === undefined) delete this.data.quota[user.id]; else this.data.quota[user.id] = quotaPrev; }
             if (prev) this.data.listings[l.id] = prev; else delete this.data.listings[l.id];
             this.logger.error?.(`listings: ${e.code || e.message}`);
             return fail('STORE_UNAVAILABLE');
         }
-        return { ok: true, listing: this._compose(l, true), quota: this.quota(user.id), created: isNew };
+        return { ok: true, listing: this._compose(l, true), created: isNew };
     }
 
-    // «Поднять»: карточка встаёт наверх ленты, не чаще раза в 24 часа. Срок в ленте не продлевается.
-    async bump(user, id) {
+    // Поднятие в топ (за друга или приветственный бонус): карточка встаёт сразу после 5 самых новых.
+    // Выше 6-го места поднятие не поднимает — это делает сама сортировка ленты.
+    async top(user, id, at) {
         const l = typeof id === 'string' ? this.data.listings[id] : null;
         if (!l) return fail('LISTING_NOT_FOUND');
         if (l.ownerId !== user.id) return fail('NOT_OWNER');
-        if (!this._isActive(l)) return fail('LISTING_ARCHIVED');
-        const t = this.now(), wait = this._bumpWait();
-        if (l.bumpedAt && t - l.bumpedAt < wait) return fail('BUMP_WAIT', { message: 'Поднимать объявление можно раз в 24 часа', wait: Math.ceil((wait - (t - l.bumpedAt)) / 1000) });
-        const prev = { updated: l.updated, bumpedAt: l.bumpedAt };
-        l.updated = t; l.bumpedAt = t;
+        if (!this._isActive(l)) return fail('LISTING_ARCHIVED', { message: 'Сначала верните объявление в ленту' });
+        const prev = l.toppedAt;
+        l.toppedAt = at || this.now();
         try { await this.file.save(this.data); }
-        catch (e) { l.updated = prev.updated; if (prev.bumpedAt === undefined) delete l.bumpedAt; else l.bumpedAt = prev.bumpedAt; return fail('STORE_UNAVAILABLE'); }
+        catch (e) { if (prev === undefined) delete l.toppedAt; else l.toppedAt = prev; return fail('STORE_UNAVAILABLE'); }
         return { ok: true, listing: this._compose(l, false) };
     }
 
@@ -548,21 +539,18 @@ class ListingStore {
         return { ok: true, listing: this._compose(l, true) };
     }
 
-    // «Опубликовать снова»: новый срок в ленте (полные 7 дней), карточка наверху. Работает и для снятой, и для ещё активной.
-    // Без правок и без расхода дневного лимита; счётчик «Поднять» тоже сбрасывается.
+    // «Вернуть в ленту»: только для снятой карточки — новый срок (полные 7 дней) и место наверху ленты.
+    // Правок нет, лимиты и кулдаун не тратятся; поднятие в топ сбрасывается.
     async republish(user, id) {
         const l = typeof id === 'string' ? this.data.listings[id] : null;
         if (!l) return fail('LISTING_NOT_FOUND');
         if (l.ownerId !== user.id) return fail('NOT_OWNER');
-        const t = this.now(), wait = this._bumpWait();
-        // у ещё не снятой карточки «Опубликовать снова» — не чаще раза в 24 часа, иначе это «Поднять» в обход паузы
-        if (this._isActive(l)) {
-            const gap = t - Math.max(this._pubAt(l), l.bumpedAt || 0);
-            if (gap < wait) return fail('BUMP_WAIT', { message: 'Опубликовать снова можно раз в 24 часа', wait: Math.ceil((wait - gap) / 1000) });
-        }
-        const prev = { publishedAt: l.publishedAt, updated: l.updated, bumpedAt: l.bumpedAt, notified: l.notified };
+        if (this._isActive(l)) return fail('LISTING_ACTIVE', { message: 'Объявление и так в ленте' });
+        const t = this.now();
+        const prev = { publishedAt: l.publishedAt, updated: l.updated, bumpedAt: l.bumpedAt, toppedAt: l.toppedAt, notified: l.notified };
         const snapC = this._snapC(l);
-        l.publishedAt = t; l.updated = t; l.bumpedAt = t; delete l.notified;          // и «Поднять» после этого тоже через 24 часа
+        l.publishedAt = t; l.updated = t;
+        delete l.bumpedAt; delete l.toppedAt; delete l.notified;
         this._confirm(l, t);
         try { await this.file.save(this.data); }
         catch (e) {
@@ -603,46 +591,15 @@ class ListingStore {
         return { ok: true, listing: this._compose(l, false) };
     }
 
-    // «Обновить все»: для хозяев нескольких объявлений. Снятые публикуются снова, ещё активные — если с их публикации/подъёма прошли сутки.
-    // Остальные пропускаются без ошибки (skipped), одно сохранение на всё.
-    async refreshAll(user) {
-        const t = this.now(), wait = this._bumpWait();
-        const mine = Object.values(this.data.listings).filter(l => l.ownerId === user.id);
-        if (!mine.length) return { ok: true, done: 0, skipped: 0, ids: [] };
-        const prev = new Map(), ids = [];
-        let skipped = 0, step = 0;
-        for (const l of mine.sort((a, b) => (a.created || 0) - (b.created || 0))) {
-            if (this._isActive(l) && t - Math.max(this._pubAt(l), l.bumpedAt || 0) < wait) { skipped++; continue; }
-            prev.set(l.id, { publishedAt: l.publishedAt, updated: l.updated, bumpedAt: l.bumpedAt, notified: l.notified, c: this._snapC(l) });
-            this._confirm(l, t);
-            l.publishedAt = t; l.updated = t + step++; l.bumpedAt = t; delete l.notified;     // порядок в ленте сохраняется
-            ids.push(l.id);
-        }
-        if (!ids.length) return { ok: true, done: 0, skipped, ids };
-        try { await this.file.save(this.data); }
-        catch (e) {
-            for (const [id, p] of prev) {
-                const l = this.data.listings[id];
-                l.publishedAt = p.publishedAt; l.updated = p.updated; this._restoreC(l, p.c);
-                if (p.bumpedAt === undefined) delete l.bumpedAt; else l.bumpedAt = p.bumpedAt;
-                if (p.notified !== undefined) l.notified = p.notified;
-            }
-            return fail('STORE_UNAVAILABLE');
-        }
-        return { ok: true, done: ids.length, skipped, ids };
-    }
 
-    // Периодическая работа (раз в 10 минут). Возвращает, о чём сообщить хозяевам:
-    //  warn — через сутки карточка уйдёт из ленты; expired — только что снята; bottom — карточка ниже 30-го места, подъём доступен;
-    //  purgeWarn — через 7 дней снятую карточку удалят насовсем. Старше 90 дней после снятия удаляются сразу (purged).
+    // Периодическая работа (раз в 10 минут). Возвращает, о чём сообщить хозяевам: warn — через сутки карточка уйдёт из ленты;
+    // expired — только что снята; purgeWarn — через 7 дней снятую удалят насовсем. Старше 90 дней после снятия удаляются сразу (purged).
     // Каждое уведомление уходит один раз за круг публикации (флаги в l.notified привязаны к дате публикации).
     async sweep() {
         const t = this.now();
-        const out = { warn: [], expired: [], bottom: [], purgeWarn: [], purged: [], ask: [], askRemind: [], hidden: [] };
+        const out = { warn: [], expired: [], purgeWarn: [], purged: [], ask: [], askRemind: [], hidden: [] };
         const warnBefore = (this.limits.listingWarnHours || 24) * HOUR;
         const purgeWarnBefore = (this.limits.listingPurgeWarnDays || 7) * DAY;
-        const rankLimit = this.limits.feedBottomRank || 30;
-        const bottomGap = (this.limits.listingBottomRemindHours || 72) * HOUR;
         let dirty = false;
         const item = (l) => ({ id: l.id, ownerId: l.ownerId, title: l.ad && l.ad.title, expires: this._expires(l), purgeAt: this._purgeAt(l) });
         const flag = (l, k) => {
@@ -676,17 +633,6 @@ class ListingStore {
                 if (t >= purge - purgeWarnBefore && flag(l, 'purgeWarn')) out.purgeWarn.push(item(l));
             } else if (t >= exp - warnBefore && flag(l, 'warn')) out.warn.push(item(l));
         }
-        // ниже N-го места в ленте и «Поднять» уже можно: напоминаем не чаще раза в bottomGap и не больше одного раза в сутки на человека
-        const feed = this._feed();
-        const perOwner = new Set(all.filter(x => x.bottomAt && t - x.bottomAt < DAY).map(x => x.ownerId));
-        feed.forEach((l, i) => {
-            if (i < rankLimit || perOwner.has(l.ownerId)) return;
-            if (l.bumpedAt && t - l.bumpedAt < this._bumpWait()) return;
-            if (t >= this._expires(l) - warnBefore) return;                       // скоро и так снимется: пусть хозяин решает про «Опубликовать снова»
-            if (l.bottomAt && t - l.bottomAt < bottomGap) return;
-            l.bottomAt = t; dirty = true; perOwner.add(l.ownerId);
-            out.bottom.push({ ...item(l), rank: i + 1 });
-        });
         if (out.purged.length) {
             for (const x of out.purged) delete this.data.listings[x.id];
             this.bytes = JSON.stringify(this.data).length;
@@ -694,7 +640,7 @@ class ListingStore {
         }
         if (dirty) {
             try { await this.file.save(this.data); }
-            catch (e) { this.logger.error?.(`listings sweep: ${e.code || e.message}`); return { warn: [], expired: [], bottom: [], purgeWarn: [], purged: [], ask: [], askRemind: [], hidden: [] }; }
+            catch (e) { this.logger.error?.(`listings sweep: ${e.code || e.message}`); return { warn: [], expired: [], purgeWarn: [], purged: [], ask: [], askRemind: [], hidden: [] }; }
         }
         return out;
     }

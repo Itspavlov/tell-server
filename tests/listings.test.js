@@ -116,7 +116,7 @@ test('объявление: опасные данные отклоняются �
     assert.equal(l.facts.length, 1);
     assert.deepEqual(l.amenities, ['wifi']);
     // удобства приходят подписями на русском — они должны сохраняться
-    const r2 = await send(AD({ amenities: ['Wi-Fi', 'С животными', 'Для детей', '<b>x</b>', 'а'.repeat(31)] }));
+    const r2 = await send(AD({ title: 'Студия с удобствами', amenities: ['Wi-Fi', 'С животными', 'Для детей', '<b>x</b>', 'а'.repeat(31)] }));
     assert.equal(r2.code, 200);
     assert.deepEqual(r2.body.listing.amenities, ['Wi-Fi', 'С животными', 'Для детей']);
     assert.deepEqual(l.busy, ['2027-01-01']);
@@ -127,16 +127,10 @@ test('объявление: опасные данные отклоняются �
     await store.close();
 });
 
-test('объявление: максимум 20 на человека и лимит размера хранилища', async () => {
-    const { h, reg, store } = await setup({ dailyListings: 100 });
-    const u = await reg('Хозяйка');
-    for (let i = 0; i < 20; i++) { const r = res(); await h.listingSave(req({ headers: auth(u.token), ip: '9.9.9.' + i, body: { ad: AD({ title: 'Объявление ' + i }) } }), r); assert.equal(r.code, 200, 'i=' + i); }
-    const r = res(); await h.listingSave(req({ headers: auth(u.token), ip: '9.9.9.99', body: { ad: AD() } }), r);
-    assert.equal(r.body.code === 'TOO_MANY_LISTINGS' || r.code === 429, true);
-    await store.close();
+test('объявление: лимит размера хранилища', async () => {
     const small = await setup({ maxListingsBytes: 500 });
     const u2 = await small.reg('Маленький');
-    const r2 = res(); await small.h.listingSave(req({ headers: auth(u2.token), body: { ad: AD() } }), r2);
+    const r2 = res(); await small.h.listingSave(req({ headers: auth(u2.token), body: { ad: AD(), profile: PROFILE } }), r2);
     assert.equal(r2.body.code, 'LISTINGS_FULL');
     await small.store.close();
 });

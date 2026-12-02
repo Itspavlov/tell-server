@@ -38,8 +38,8 @@ test('услуга: проверка полей, фото и лимиты', asyn
     assert.equal(r.service.tag, 'other'); assert.equal(r.service.unit, '');          // чужое значение заменяется безопасным
     assert.equal(r.service.photos.length, 2); assert.ok(r.service.thumb);
     for (let i = 0; i < 9; i++) assert.equal((await services.save(a, SV({ title: 'Услуга ' + i }))).ok, true);
-    assert.equal((await services.save(a, SV())).code, 'TOO_MANY_SERVICES');          // всего 10
-    await store.close();
+    for (let i = 0; i < 9; i++) assert.equal((await services.save(a, SV({ title: 'Услуга ' + i }))).ok, true);
+    assert.equal((await services.save(a, SV({ title: 'Одиннадцатая' }))).ok, true);   // лимит 20 карточек считает invites, а не стор
 });
 
 test('услуга: значок «проверен» даёт проверка развлечений, а не проверка жилья', async () => {
@@ -70,34 +70,20 @@ test('услуга: видят все, менять может только ав
     await store.close();
 });
 
-test('поднятие услуги и объявления: раз в 24 часа, только хозяин', async () => {
+test('поднятие в топ: только хозяин, ставит после 5 новых', async () => {
     const { services, listings, clock, reg, store } = await setup();
     const a = await reg('Анна', true), b = await reg('Борис');
     const s = (await services.save(a, SV())).service;
     clock.t += 3600_000;
     const s2 = (await services.save(a, SV({ title: 'Вторая' }))).service;
     assert.equal(services.list()[0].id, s2.id);
-    assert.equal((await services.bump(b, s.id)).code, 'NOT_OWNER');
-    assert.equal((await services.bump(a, s.id)).ok, true);
-    assert.equal(services.list()[0].id, s.id);                                          // поднялась наверх
-    const w = await services.bump(a, s.id);
-    assert.equal(w.code, 'BUMP_WAIT'); assert.ok(w.wait > 0);
-    clock.t += 7 * 3600_000;
-    assert.equal((await services.bump(a, s.id)).code, 'BUMP_WAIT');                    // 6 часов прошло — ещё рано
-    clock.t += 18 * 3600_000;
-    assert.equal((await services.bump(a, s.id)).ok, true);
-    // объявление жилья
+    assert.equal((await services.top(b, s.id)).code, 'NOT_OWNER');
+    assert.equal((await services.top(a, s.id)).ok, true);
+    assert.equal(services.list()[0].id, s2.id);           // двух карточек мало: обе в «пятёрке новых»
     const l = await listings.save(a, { ad: { type: 'rent', title: 'Студия', priceNum: 3000, price: '3 000', location: 'Анапа', description: 'x', photos: [PNG], thumb: PNG }, profile: {} });
     assert.equal(l.ok, true);
-    clock.t += 3600_000;
-    const l2 = (await listings.save(a, { ad: { type: 'rent', title: 'Другая', priceNum: 3000, price: '3 000', location: 'Анапа', description: 'x', photos: [PNG], thumb: PNG }, profile: {} })).listing;
-    assert.equal(listings.list()[0].id, l2.id);
-    assert.equal((await listings.bump(b, l.listing.id)).code, 'NOT_OWNER');
-    const q0 = listings.quota(a.id).used;
-    assert.equal((await listings.bump(a, l.listing.id)).ok, true);
-    assert.equal(listings.list()[0].id, l.listing.id);
-    assert.equal(listings.quota(a.id).used, q0, 'поднятие не тратит дневной лимит');
-    assert.equal((await listings.bump(a, l.listing.id)).code, 'BUMP_WAIT');
+    assert.equal((await listings.top(b, l.listing.id)).code, 'NOT_OWNER');
+    assert.equal((await listings.top(a, l.listing.id)).ok, true);
     await store.close();
 });
 

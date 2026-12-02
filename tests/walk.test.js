@@ -66,7 +66,7 @@ test('объявление с прогулкой: свой файл приним
     assert.equal(r.code, 400); assert.equal(r.body.code, 'IMAGE_INVALID');
     r = res(); await h.listingSave(req({ headers: auth(u.token), body: { ad: AD({ walk: WALK(asPhoto) }), profile: {} } }), r);
     assert.equal(r.code, 400);                                                                   // обычное фото не годится как лента
-    r = res(); await h.listingSave(req({ headers: auth(u.token), body: { ad: AD({ walk: WALK('vm_' + '0'.repeat(32)) }), profile: {} } }), r);
+    r = res(); await h.listingSave(req({ headers: auth(u.token), body: { ad: AD({ walk: WALK('vm_' + '0'.repeat(32)), title: 'Второе объявление' }), profile: {} } }), r);
     assert.equal(r.code, 200); assert.equal(r.body.listing.walk, null);
 
     // в общей ленте (лёгкая версия) разбивка тоже есть, чтобы показать значок
