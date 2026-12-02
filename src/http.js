@@ -176,11 +176,12 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({ ok: true, user: r.user });
     }
 
-    function me(req, res) {
+    async function me(req, res) {
         if (!accounts) return res.status(404).json({ error: 'Not found' });
         const u = accounts.authenticate(bearer(req));
         if (!u) return res.status(401).json({ ok: false, code: 'AUTH_REQUIRED' });
-        res.json({ ok: true, user: { id: u.id, name: u.name, verified: !!u.verified, verifs: u.verifs, avatar: accounts.avatarOf(u.id), code: accounts.codeOf(u.id) } });
+        const code = accounts.codeOf(u.id) || await accounts.ensureCode(u.id);
+        res.json({ ok: true, user: { id: u.id, name: u.name, verified: !!u.verified, verifs: u.verifs, avatar: accounts.avatarOf(u.id), code } });
     }
 
     // Аватарки по именам: чтобы везде, где виден человек (чаты, комментарии, карточки), рядом была его картинка
@@ -1428,20 +1429,22 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     }
 
     // Публичный профиль человека: по id или по имени (в общих чатах известно только имя)
-    function userProfile(req, res) {
+    async function userProfile(req, res) {
         if (!accounts || !listings) return res.status(404).json({ error: 'Not found' });
         const r = limiters.history.hit(ipOf(req));
         if (!r.ok) return limited(res, r);
         const q = req.query || {};
         const u = typeof q.id === 'string' && q.id ? accounts.byId(q.id.slice(0, 40)) : (typeof q.name === 'string' && q.name ? accounts.findByKey(nameKey(q.name.slice(0, 60))) : null);
         if (!u) return res.status(404).json({ ok: false, code: 'USER_NOT_FOUND', message: 'Профиль не найден' });
+        // номер аккаунта есть у всех: у старых аккаунтов выдаём его при первом показе профиля
+        const code = accounts.codeOf(u.id) || await accounts.ensureCode(u.id);
         const viewer = accounts.authenticate(bearer(req));
         const raws = listings.raws().filter(l => l.ownerId === u.id).sort((a, b) => b.updated - a.updated);
         const rv = reviews ? reviews.forOwner(u.id, viewer, listings) : { items: [], rating: null, count: 0 };
         const full = accounts.data && accounts.data.users && accounts.data.users[u.id];
         res.json({
             ok: true, isMe: !!(viewer && viewer.id === u.id),
-            user: { id: u.id, name: u.name, verified: !!u.verified, since: full && full.createdAt ? new Date(full.createdAt).getFullYear() : null, code: accounts.codeOf(u.id), avatar: raws[0] ? raws[0].owner.avatar : '', about: raws[0] ? raws[0].owner.about : '' },
+            user: { id: u.id, name: u.name, verified: !!u.verified, since: full && full.createdAt ? new Date(full.createdAt).getFullYear() : null, code, avatar: raws[0] ? raws[0].owner.avatar : '', about: raws[0] ? raws[0].owner.about : '' },
             listings: raws.map(l => maskPhone(listings.light(l), viewer ? viewer.id : null)), services: services ? withOwnerRating(services.list({ ownerId: u.id, viewerId: viewer ? viewer.id : null })) : [], rating: rv.rating, count: rv.count, reviews: rv.items
         });
     }
