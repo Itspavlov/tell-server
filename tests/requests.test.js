@@ -579,3 +579,23 @@ test('запрос: «до моря» сохраняется и неверное
     assert.equal((await requests.create(b, REQ({ city: 'Адлер', sea: 0 }))).ok, true);
     await store.close();
 });
+
+
+test('свои объявления самому себе не предлагаются', async () => {
+    const { requests, listings, reg, store } = await setup();
+    const a = await reg('Сам', true);
+    const ad = { ...AD('дом'), location: 'Адлер', category: 'apartment' };
+    const saved = await listings.save(a, { ad, profile: {} });
+    assert.equal(saved.ok, true);
+    const r = await requests.create(a, REQ());
+    assert.equal(r.ok, true);
+    assert.equal(requests.countMatches(requests.data.requests[r.request.id], listings), 0);   // сам себе — нет
+    assert.deepEqual(requests.matchesFor(a, r.request.id, listings).listings, []);
+    assert.deepEqual(requests.matchingFor(a, listings), []);
+    // другому человеку это же объявление предлагается
+    const b = await reg('Другой', true);
+    const r2 = await requests.create(b, REQ({ city: 'Адлер' }));
+    assert.equal(r2.ok, true);
+    assert.equal(requests.countMatches(requests.data.requests[r2.request.id], listings), 1);
+    await store.close();
+});

@@ -180,7 +180,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (!accounts) return res.status(404).json({ error: 'Not found' });
         const u = accounts.authenticate(bearer(req));
         if (!u) return res.status(401).json({ ok: false, code: 'AUTH_REQUIRED' });
-        res.json({ ok: true, user: { id: u.id, name: u.name, verified: !!u.verified, verifs: u.verifs, avatar: accounts.avatarOf(u.id) } });
+        res.json({ ok: true, user: { id: u.id, name: u.name, verified: !!u.verified, verifs: u.verifs, avatar: accounts.avatarOf(u.id), code: accounts.codeOf(u.id) } });
     }
 
     // Аватарки по именам: чтобы везде, где виден человек (чаты, комментарии, карточки), рядом была его картинка
@@ -491,7 +491,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const s = await accounts.startSupport(u.key);
         if (!s) return res.status(503).json({ ok: false, code: 'SERVER_ERROR' });
         await admin.audit('impersonate', { target: trunc(u.name, 40), ip: ipOf(req) });
-        res.json({ ok: true, token: s.token, user: { id: s.user.id, name: s.user.name, verified: !!s.user.verified }, expires: s.expires });
+        res.json({ ok: true, token: s.token, user: { id: s.user.id, name: s.user.name, verified: !!s.user.verified, code: accounts.codeOf(s.user.id) }, expires: s.expires });
     }
 
 
@@ -1441,7 +1441,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const full = accounts.data && accounts.data.users && accounts.data.users[u.id];
         res.json({
             ok: true, isMe: !!(viewer && viewer.id === u.id),
-            user: { id: u.id, name: u.name, verified: !!u.verified, since: full && full.createdAt ? new Date(full.createdAt).getFullYear() : null, avatar: raws[0] ? raws[0].owner.avatar : '', about: raws[0] ? raws[0].owner.about : '' },
+            user: { id: u.id, name: u.name, verified: !!u.verified, since: full && full.createdAt ? new Date(full.createdAt).getFullYear() : null, code: accounts.codeOf(u.id), avatar: raws[0] ? raws[0].owner.avatar : '', about: raws[0] ? raws[0].owner.about : '' },
             listings: raws.map(l => maskPhone(listings.light(l), viewer ? viewer.id : null)), services: services ? withOwnerRating(services.list({ ownerId: u.id, viewerId: viewer ? viewer.id : null })) : [], rating: rv.rating, count: rv.count, reviews: rv.items
         });
     }

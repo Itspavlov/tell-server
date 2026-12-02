@@ -213,7 +213,7 @@ class AccountStore {
             this.logger.error?.(`Аккаунт не сохранён: ${e.code || e.message}`);
             return fail('SERVER_ERROR');
         }
-        return { ok: true, token, user: { id: user.id, name: user.name, verified: false }, recoveryCode };
+        return { ok: true, token, user: { id: user.id, name: user.name, verified: false, code }, recoveryCode };
     }
 
     async login(rawName, password) {
@@ -228,7 +228,7 @@ class AccountStore {
         if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return fail('BAD_CREDENTIALS');
         const token = await this._newSession(user.id);
         try { await this.file.save(this.data); } catch (e) { return fail('SERVER_ERROR'); }
-        return { ok: true, token, user: { id: user.id, name: user.name, verified: !!user.verified } };
+        return { ok: true, token, user: { id: user.id, name: user.name, verified: !!user.verified, code: user.code || '' } };
     }
 
     // Смена имени: имя же и логин, поэтому ключ тоже меняется. Возвращает старый ключ, чтобы переписать ссылки на него
@@ -546,7 +546,7 @@ AccountStore.prototype.resetConfirm = async function (rawName, method, rawCode, 
         return fail('SERVER_ERROR');
     }
     this.resets.delete(u.id); this.resetFails.delete(key);
-    return { ok: true, token, user: { id: u.id, name: u.name, verified: !!u.verified }, recoveryCode, email: u.email || '' };
+    return { ok: true, token, user: { id: u.id, name: u.name, verified: !!u.verified, code: u.code || '' }, recoveryCode, email: u.email || '' };
 };
 
 module.exports = { AccountStore, nameKey, newRecoveryCode, normRecovery };
