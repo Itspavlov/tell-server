@@ -15,6 +15,45 @@ echo "=== $(date -Is) ${1:-${SSH_ORIGINAL_COMMAND:-}}"
 cmd=${1:-${SSH_ORIGINAL_COMMAND:-}}
 fail() { echo "ОШИБКА: $*"; exit 1; }
 
+# www.<домен> должен открываться так же, как основной адрес: иначе ссылка, скопированная из приложения,
+# открытого через www, не работает на чужих телефонах (сертификат выписан только на домен без www).
+ensure_www() {
+  local conf=/etc/nginx/sites-available/tell
+  [ -f "$conf" ] || { echo "www: нет $conf — пропускаем"; return 0; }
+  local domain webroot
+  domain=$(awk '/^[[:space:]]*server_name/ {print $2; exit}' "$conf" | tr -d ';')
+  [ -n "$domain" ] || { echo "www: не нашёл домен в конфиге — пропускаем"; return 0; }
+  webroot=$(awk '/^[[:space:]]*root[[:space:]]/ {print $2; exit}' "$conf" | tr -d ';')
+  [ -n "$webroot" ] || webroot=$SITE_ROOT
+  if grep -q "server_name[^;]*www\.$domain" "$conf"; then
+    echo "www: перенаправление уже есть"
+  else
+    echo "www: добавляю перенаправление www.$domain → $domain"
+    local size; size=$(wc -c < "$conf")
+    cat >> "$conf" <<WWW
+
+# www.$domain → https://$domain (чтобы ссылки с www открывались)
+server {
+    listen 80;
+    listen [::]:80;
+    server_name www.$domain;
+    root $webroot;
+    location /.well-known/acme-challenge/ { try_files \$uri =404; }
+    location / { return 301 https://$domain\$request_uri; }
+}
+WWW
+    if nginx -t >/dev/null 2>&1; then systemctl reload nginx && echo "www: перенаправление включено"
+    else head -c "$size" "$conf" > "$conf.tmp" && mv "$conf.tmp" "$conf"; echo "www: nginx -t не прошёл — конфиг вернул как было"; fi
+  fi
+  command -v certbot >/dev/null 2>&1 || { echo "www: certbot не найден — сертификат не расширяю"; return 0; }
+  if certbot certificates 2>/dev/null | grep -q "www\.$domain"; then
+    echo "www: сертификат уже покрывает www.$domain"
+    return 0
+  fi
+  echo "www: расширяю сертификат на www.$domain"
+  certbot --nginx -n --expand --redirect -d "$domain" -d "www.$domain" 2>&1 | tail -6 || true
+}
+
 site() {
   cd "$SITE_SRC" || fail "нет $SITE_SRC"
   git fetch -q origin main && git reset -q --hard origin/main || fail "git"
@@ -28,6 +67,7 @@ site() {
   rm -rf "$prev"; mv "$SITE_ROOT" "$prev" && mv "$new" "$SITE_ROOT" || fail "подмена папки"
   if curl -fsS -m 15 -o /dev/null https://yugiyugi.ru/ && curl -fsS -m 15 https://yugiyugi.ru/version.txt | grep -q "$sha"; then
     echo "OK сайт $sha"
+    ensure_www || echo "www: ВНИМАНИЕ — не удалось настроить www"
   else
     echo "Сайт не отвечает — откат"; rm -rf "$SITE_ROOT.bad"; mv "$SITE_ROOT" "$SITE_ROOT.bad"; mv "$prev" "$SITE_ROOT"; exit 1
   fi
