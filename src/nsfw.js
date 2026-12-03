@@ -30,7 +30,12 @@ function defaultModelDir() {
 async function loadFrom(src, nsfwjs) {
     const fs = require('fs');
     const path = require('path');
-    if (!src) return nsfwjs.load(undefined, { type: 'graph' });
+    if (!src) {
+        // Локальной модели нет: в интернет за моделью не ходим (на сервере это подвешивало старт)
+        unavailable = true;
+        logger.warn?.('nsfw: модель не найдена (models/nsfw или NSFW_MODEL) — фото пойдут на модерацию');
+        return null;
+    }
     if (/^https?:/i.test(src)) return nsfwjs.load(src, { type: 'graph' });
     const jsonPath = path.join(src, 'model.json');
     const meta = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
