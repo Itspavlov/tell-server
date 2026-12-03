@@ -39,6 +39,9 @@ echo "== Код сервера"
 [ -f /root/tell-server.zip ] || { echo "Нет /root/tell-server.zip"; exit 1; }
 rm -rf /root/_srv && mkdir /root/_srv && unzip -q /root/tell-server.zip -d /root/_srv
 rm -rf "$APP"/* && cp -a /root/_srv/. "$APP"/ && rm -rf /root/_srv
+# Модель проверки фото: лежит в /opt/tell/models и переживает передеплой
+mkdir -p /opt/tell/models
+[ -f /opt/tell/models/nsfw/model.json ] || { [ -f "$APP/models/nsfw/model.json" ] && cp -a "$APP/models/nsfw" /opt/tell/models/; }
 ( cd "$APP" && npm install --omit=dev --no-audit --no-fund --silent )
 chown -R root:root "$APP"
 chmod -R go-w "$APP"
@@ -53,6 +56,7 @@ DATA_DIR=$DATA
 TRUST_PROXY=true
 ALLOWED_ORIGINS=$SCHEME://$DOMAIN
 ADMIN_TOKEN=$TOKEN
+NSFW_MODEL=/opt/tell/models/nsfw
 ENV
   chmod 600 "$ENVF"
   echo "Создан новый ADMIN_TOKEN (показать: grep ADMIN_TOKEN $ENVF)"

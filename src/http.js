@@ -13,7 +13,7 @@ const { cleanFilter, matches: matchesFilter } = require('./searches');
 const { findDupe } = require('./dupes');
 const { MAX_CARDS } = require('./limits');
 
-function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
+function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, nsfw = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
     const ipOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
 
     function limited(res, r) {
@@ -46,7 +46,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         });
     }
 
-    function healthz(req, res) { res.json({ ok: true }); }
+    function healthz(req, res) { res.json({ ok: true, nsfw: nsfw ? nsfw.status() : 'off' }); }
 
     function readyz(req, res) {
         const s = store.stats();
@@ -868,6 +868,37 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (n >= MAX_CARDS) { tooManyBlock(res, n); return false; }
         return true;
     }
+    // ---------- проверка фото (NSFW.js) ----------
+    // Снимок из формы приходит как data:image/…;base64,…. Достаём байты и прогоняем через модель.
+    const photoBuf = (v) => {
+        if (typeof v !== 'string' || !v.startsWith('data:image/')) return null;
+        const i = v.indexOf(',');
+        if (i < 0) return null;
+        try { return Buffer.from(v.slice(i + 1), 'base64'); } catch (e) { return null; }
+    };
+    // Итог по всем снимкам карточки: blocked / pending / ok. Без модели — pending (не публикуем сразу).
+    async function photoVerdictOf(list) {
+        if (!nsfw) return { verdict: 'pending', score: 0, reason: 'no_ai' };
+        const out = [];
+        for (const v of (Array.isArray(list) ? list : []).slice(0, 8)) {
+            const buf = photoBuf(v);
+            if (!buf) continue;
+            out.push(await nsfw.check(buf));
+        }
+        return nsfw.aggregate(out);
+    }
+    // Карточки с фото-файлами (поездки: номера файлов /api/media): итог берём из отметок media
+    function mediaVerdictOf(ids) {
+        if (!nsfw) return { verdict: 'pending', score: 0, reason: 'no_ai' };
+        const list = (Array.isArray(ids) ? ids : []).map(id => (media && media.verdictOf ? media.verdictOf(id) : null)).filter(Boolean);
+        return nsfw.aggregate(list);
+    }
+    // Фото забраковано: не публикуем, автору — понятный ответ, модератору — запись в журнал
+    function photoRejected(res, v) {
+        return res.status(400).json({ ok: false, code: 'PHOTO_REJECTED', score: v && v.score || 0, message: 'Фото отклонено: обнажёнка или насилие. Загрузите другие снимки' });
+    }
+    const moderationAll = () => !cfg || cfg.moderationAll !== false;
+
     // Похожие карточки одного автора (точный дубль, похожее, вариант рядом на карте)
     const dupeCards = (kind, user) => {
         try {
@@ -1092,13 +1123,15 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const verdict = dupeBlock(res, findDupe(card, dupeCards('request', user)), body);
         if (!verdict) return;
         const payload = verdict.variantOf ? { ...body, variantOf: verdict.variantOf } : body;
+        const rv = mediaVerdictOf(payload && payload.photos);
+        if (rv.verdict === 'blocked') return photoRejected(res, rv);
         const r = await requests.create(user, payload);
         if (!r.ok) return requestFail(res, r);
         if (limits) { await limits.markPublished(user.id); }
         if (req.body && req.body.phone) await rememberPhone(user, req.body.phone);
         // Непроверенный автор: любая карточка ждёт модератора, кроме «ищу» (ищу жильё, работу, поездку: это люди, а не объявления)
         const rsec = sectionOf(body.section);
-        const held = r.request.kind !== 'seek' ? await holdForReview('request', r.request.id, user, { title: r.request.title || r.request.text, price: r.request.budget ? r.request.budget + ' ₽' : '', text: r.request.text, section: rsec, offer: r.request.kind === 'offer' }) : false;
+        const held = r.request.kind !== 'seek' ? await holdForReview('request', r.request.id, user, { title: r.request.title || r.request.text, price: r.request.budget ? r.request.budget + ' ₽' : '', text: r.request.text, section: rsec, offer: r.request.kind === 'offer' }, { force: moderationAll() || rv.verdict !== 'ok' }) : false;
         io.emit('request-changed', { id: r.request.id });
         const found = listings ? requests.countMatches(requests.data.requests[r.request.id], listings) : 0;
         const alike = listings ? requests.countSimilar(requests.data.requests[r.request.id], listings) : 0;
@@ -1321,11 +1354,16 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     const HOLD_MSG = 'Спасибо! Карточка на проверке у модератора, после одобрения её увидят все. Пройдите верификацию в профиле, и ваши карточки будут публиковаться сразу.';
     // Первая карточка автора без проверки («Проверенный» или уже одобренный автор публикует сразу).
     // Работает только если подключён Telegram, иначе одобрить было бы негде.
-    async function holdForReview(kind, id, user, info) {
+    async function holdForReview(kind, id, user, info, opts = {}) {
         try {
-            if (!reports || !telegram || !telegram.enabled()) return false;
-            if (accounts && accounts.verifiedOf && accounts.verifiedOf(user.id, kind === 'service' ? 'services' : kind === 'request' ? info.section : 'housing')) return false;
+            if (!reports) return false;
+            const force = opts.force === true;                       // держим даже проверенного автора и без Telegram
+            if (!force) {
+                if (!telegram || !telegram.enabled()) return false;
+                if (accounts && accounts.verifiedOf && accounts.verifiedOf(user.id, kind === 'service' ? 'services' : kind === 'request' ? info.section : 'housing')) return false;
+            }
             if (!(await reports.hold(kind, id, user.id))) return false;
+            if (!telegram || !telegram.enabled()) return true;       // модератора позовём, когда Telegram настроен
             let photo = '', variants = [];
             if (kind === 'listing' && listings) {
                 const raw = listings.rawById(id); photo = (raw && raw.ad && (raw.ad.thumb || (raw.ad.photos || [])[0])) || '';
@@ -1377,12 +1415,15 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             if (!verdict) return;
         }
         const payload = verdict.variantOf ? { ...req.body, variantOf: verdict.variantOf } : req.body;
+        // фото: обнажёнку и насилие не публикуем, спорные — на ручную проверку
+        const pv = await photoVerdictOf([...(payload.ad && payload.ad.photos || []), payload.ad && payload.ad.thumb]);
+        if (pv.verdict === 'blocked') return photoRejected(res, pv);
         const r = await listings.save(user, payload);
         if (!r.ok) return listingFail(res, r);
         if (limits && r.created) { await limits.markPublished(user.id); }
         if (req.body && req.body.profile && req.body.profile.phone) await rememberPhone(user, req.body.profile.phone);
         // первая карточка нового автора ждёт одобрения модератора (в Telegram)
-        const held = r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }) : false;
+        const held = r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }, { force: moderationAll() || pv.verdict !== 'ok' }) : false;
         io.emit('listing-changed', { id: r.listing.id });
         res.json({ ok: true, listing: r.listing, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
         // подписчикам на поиск: только о новых объявлениях
@@ -1673,11 +1714,13 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             if (!verdict) return;
         }
         const payload = verdict.variantOf ? { ...b, variantOf: verdict.variantOf } : b;
+        const sv2 = await photoVerdictOf(b && b.photos);
+        if (sv2.verdict === 'blocked') return photoRejected(res, sv2);
         const r = await services.save(user, payload);
         if (!r.ok) return serviceFail(res, r);
         if (limits && r.created) { await limits.markPublished(user.id); }
         if (b && b.phone) await rememberPhone(user, b.phone);
-        const held = r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }) : false;
+        const held = r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }, { force: moderationAll() || sv2.verdict !== 'ok' }) : false;
         res.json({ ok: true, service: r.service, created: r.created, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
     }
 
@@ -1978,8 +2021,15 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const rl = limiters.mediaUpload.hit(u.id);
         if (!rl.ok) return limited(res, rl);
         const mediaKind = req.query && req.query.kind === 'voice' ? 'voice' : (req.query && req.query.kind === 'photo' ? 'photo' : (req.query && req.query.kind === 'walk' ? 'walk' : 'video'));
+        // фото из чата и ленты кадров проверяем до сохранения: обнажёнку не принимаем
+        if (mediaKind === 'photo' && nsfw) {
+            const mv = await nsfw.check(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0));
+            if (mv.verdict === 'blocked') return photoRejected(res, mv);
+            if (mv.verdict === 'pending') req._nsfwVerdict = mv;
+        }
         const r = await media.save(u.id, Buffer.isBuffer(req.body) ? req.body : null, req.query && req.query.dur, mediaKind);
         if (!r.ok) return res.status(r.code === 'TOO_LARGE' ? 413 : (r.code === 'STORE_UNAVAILABLE' ? 503 : 400)).json({ ok: false, code: r.code });
+        if (req._nsfwVerdict && media.note) media.note(r.id, req._nsfwVerdict);
         res.json({ ok: true, id: r.id, dur: r.dur, url: '/api/media/' + r.id });
     }
 
@@ -2006,12 +2056,12 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, friendsMe, friendsRequest, friendsAccept, friendsDecline, friendRemove, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceRepublish, serviceDelete, requestRepublish, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
-function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push, pushStore, notifier, logger }) {
+function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, nsfw = null, limiters, io, push, pushStore, notifier, logger }) {
     const app = express();
     if (cfg.trustProxy) app.set('trust proxy', 1);
     app.disable('x-powered-by');
 
-    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
+    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, nsfw, limiters, io, push, pushStore, notifier, logger });
     app.use(cors({
         origin: (origin, cb) => cb(null, !origin || isOriginAllowed(origin, cfg)),
         methods: ['GET', 'POST', 'DELETE'],

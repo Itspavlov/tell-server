@@ -91,6 +91,10 @@ class MediaStore {
     }
 
     // Кому принадлежит файл и что это (null — файла уже нет)
+    // Вердикт проверки фото: { verdict: ok|pending|blocked, score }
+    note(id, v) { if (id && v) this.nsfw.set(String(id), v); }
+    verdictOf(id) { return id ? (this.nsfw.get(String(id)) || null) : null; }
+
     info(id) {
         const it = typeof id === 'string' && ID_RE.test(id) ? this.items[id] : null;
         return it ? { owner: it.owner, kind: it.kind || 'video' } : null;

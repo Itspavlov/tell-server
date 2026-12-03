@@ -102,7 +102,11 @@ function loadConfig(env = process.env) {
             listingWarnHours: 24,
             listingArchiveDays: 90,
             listingPurgeWarnDays: 7,
-            serviceTz: env.SERVICE_TZ || 'Europe/Moscow',
+            // Проверка фото и модерация: пока фото проверяет не человек, все новые карточки ждут модератора
+    moderationAll: String(env.MODERATION_ALL === undefined ? '1' : env.MODERATION_ALL) !== '0',
+    nsfwModel: String(env.NSFW_MODEL || ''),
+    nsfwTimeoutMs: intEnv(env, 'NSFW_TIMEOUT_MS', 20000, 1000, 60000),
+    serviceTz: env.SERVICE_TZ || 'Europe/Moscow',
             maxListingsBytes: intEnv(env, 'MAX_LISTINGS_MB', 100, 5, 1000) * 1024 * 1024,
             // фото объявлений и развлечений лежат файлами в data/photos: общий потолок на диске (по умолчанию 5 ГБ)
             maxPhotoBytes: intEnv(env, 'MAX_PHOTOS_MB', 5000, 50, 500000) * 1024 * 1024

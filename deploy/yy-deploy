@@ -77,11 +77,20 @@ server() {
   cd "$SRV_SRC" || fail "нет $SRV_SRC"
   git fetch -q origin main && git reset -q --hard origin/main || fail "git"
   local sha; sha=$(git rev-parse --short HEAD)
-  tar -C "$SRV_ROOT" -czf "$SNAP/prev.tgz" src server.js package.json package-lock.json scripts 2>/dev/null || fail "снимок прошлой версии"
+  tar -C "$SRV_ROOT" -czf "$SNAP/prev.tgz" src server.js package.json package-lock.json scripts models 2>/dev/null || fail "снимок прошлой версии"
   local pkgold; pkgold=$(cat "$SRV_ROOT/package.json" "$SRV_ROOT/package-lock.json" 2>/dev/null | sha1sum | cut -d' ' -f1)
-  cp -r src scripts "$SRV_ROOT/" && cp server.js package.json "$SRV_ROOT/"; [ -f package-lock.json ] && cp package-lock.json "$SRV_ROOT/"
+  cp -r src scripts models "$SRV_ROOT/" 2>/dev/null || cp -r src scripts "$SRV_ROOT/"
+  cp server.js package.json "$SRV_ROOT/"; [ -f package-lock.json ] && cp package-lock.json "$SRV_ROOT/"
   if [ "$pkgold" != "$(cat "$SRV_ROOT/package.json" "$SRV_ROOT/package-lock.json" 2>/dev/null | sha1sum | cut -d' ' -f1)" ]; then
     echo "зависимости изменились — npm ci"; (cd "$SRV_ROOT" && npm ci --omit=dev) || echo "npm ci не удался"; chmod -R a+rX "$SRV_ROOT/node_modules" "$SRV_ROOT/src" "$SRV_ROOT/scripts" "$SRV_ROOT/server.js" "$SRV_ROOT/package.json" 2>/dev/null
+  fi
+  # Модель проверки фото: держим в /opt/tell/models (переживает передеплой) и прописываем путь в env
+  mkdir -p /opt/tell/models
+  if [ ! -f /opt/tell/models/nsfw/model.json ] && [ -f "$SRV_ROOT/models/nsfw/model.json" ]; then
+    cp -a "$SRV_ROOT/models/nsfw" /opt/tell/models/ && echo "nsfw: модель в /opt/tell/models/nsfw"
+  fi
+  if [ -f /etc/tell/env ] && ! grep -q '^NSFW_MODEL=' /etc/tell/env; then
+    echo "NSFW_MODEL=/opt/tell/models/nsfw" >> /etc/tell/env && echo "nsfw: NSFW_MODEL добавлен в /etc/tell/env"
   fi
   systemctl restart tell; local i ok=0
   for i in 1 2 3 4 5 6 7 8 9 10; do sleep 2; curl -fsS -m 5 http://127.0.0.1:3000/readyz >/dev/null 2>&1 && { ok=1; break; }; done
