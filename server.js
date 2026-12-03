@@ -149,7 +149,8 @@ async function start(env = process.env, logger = console) {
     gameSweeper.unref();
 
     const nsfw = createNsfwChecker({ cfg, logger });
-    nsfw.warmup().then(s => logger.info?.('nsfw: готовность ' + s)).catch(() => {});
+    // Прогрев только по флагу NSFW_WARMUP=1: на слабом сервере загрузка модели не должна влиять на старт
+    if (process.env.NSFW_WARMUP === '1') nsfw.warmup().then(s => logger.info?.('nsfw: готовность ' + s)).catch(() => {});
     const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits: limitsApi, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, nsfw, limiters, io, push, pushStore, notifier, logger });
     server.on('request', app);
 
