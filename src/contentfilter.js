@@ -23,6 +23,8 @@ const RE_TRADE = /(продам|продаю|продается|продаётс
 function reject(code, message) { return { ok: false, code: 'CONTENT_REJECTED', reason: code, message }; }
 
 // section: housing | work | trips | services | any; f: { title, text, priceNum, long }
+const RE_JOBS = /(быстр\w*\s*(заработ|деньг)|(лёгк|легк)\w*\s*деньг|заработ\w*\s*(без|онлайн)|подработ\w*|ваканси|требу\w*ся|работа\s*(онлайн|из\s*дома|на\s*дому))/i;
+const RE_SWAP = /(продам|продаю|обмен\w*)\W{0,24}(авто|машин|мото|вело|мопед|скутер|квадроцикл|лодк|катер|яхт)/i;
 function checkContent(section, f) {
     const title = squash(f.title), text = squash(f.text);
     const all = title + ' \n ' + text;
@@ -37,6 +39,9 @@ function checkContent(section, f) {
             return reject('offtopic', 'В разделе «Жильё» размещают только жильё. Машины и вещи сюда не подходят');
         }
         if (RE_TRADE.test(title) && /(продам|продаю|продается|продаётся)/.test(title)) return reject('sale', 'Продажа в «Жилье» недоступна: здесь только аренда');
+        // «быстрый заработок», «лёгкие деньги», обмен авто/мото/вело — не жильё
+        if (RE_JOBS.test(all)) return reject('jobspam', 'В разделе «Жильё» размещают только жильё. Заработок и «лёгкие деньги» — в разделе «Работа»');
+        if (RE_SWAP.test(all)) return reject('swap', 'Обмен и продажа транспорта — в разделе «Поездки», не в «Жилье»');
         const p = Number(f.priceNum);
         if (Number.isFinite(p)) {
             const lo = f.long ? 5000 : 500, hi = f.long ? 200000 : 50000;

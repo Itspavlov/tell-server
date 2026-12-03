@@ -97,6 +97,10 @@ server() {
   if [ -f /etc/tell/env ] && grep -q '^MODERATION_ALL=' /etc/tell/env; then
     sed -i '/^MODERATION_ALL=/d' /etc/tell/env && echo "env: MODERATION_ALL убран — включена ручная модерация"
   fi
+  # Обязательные поля карточки: 2 фото, название, цена, адрес, гости
+  if [ -f /etc/tell/env ] && ! grep -q '^STRICT_CARD=' /etc/tell/env; then
+    echo "STRICT_CARD=1" >> /etc/tell/env && echo "env: STRICT_CARD=1 — обязательные поля включены"
+  fi
   systemctl restart tell; local i ok=0
   for i in 1 2 3 4 5 6 7 8 9 10; do sleep 2; curl -fsS -m 5 http://127.0.0.1:3000/readyz >/dev/null 2>&1 && { ok=1; break; }; done
   if [ $ok = 1 ]; then echo "OK сервер $sha"; echo "$sha" > "$SNAP/current.txt"

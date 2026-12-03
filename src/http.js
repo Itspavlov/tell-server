@@ -1448,6 +1448,19 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             if (!verdict) return;
         }
         const payload = verdict.variantOf ? { ...req.body, variantOf: verdict.variantOf } : req.body;
+        // обязательные поля жилья: 2 фото, название, цена, адрес, гости
+        if (cfg && cfg.strictCard === true && isNewAd) {
+            const ad = payload && payload.ad && typeof payload.ad === 'object' ? payload.ad : {};
+            const list = Array.isArray(ad.photos) ? ad.photos.filter(x => typeof x === 'string' && x) : [];
+            const guests = ad.form && String(ad.form.guests || '').replace(/\D+/g, '');
+            const miss = [];
+            if (list.length < 2) miss.push('2 фото');
+            if (!String(ad.title || '').trim()) miss.push('название');
+            if (!(Number(ad.priceNum) > 0)) miss.push('цену');
+            if (!String(ad.location || '').trim()) miss.push('адрес');
+            if (!guests) miss.push('количество гостей');
+            if (miss.length) return res.status(400).json({ ok: false, code: 'CARD_INCOMPLETE', message: 'Заполните: ' + miss.join(', ') });
+        }
         // фото: обнажёнку и насилие не публикуем, спорные — на ручную проверку
         const pv = await photoVerdictOf([...(payload.ad && payload.ad.photos || []), payload.ad && payload.ad.thumb]);
         if (pv.verdict === 'blocked') return photoRejected(res, pv);
@@ -1458,7 +1471,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         // первая карточка нового автора ждёт одобрения модератора (в Telegram)
         const held = r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }, { force: moderationAll() || pv.verdict !== 'ok' || !isVerified(user, 'housing'), aiOk: pv.verdict === 'ok', aiPending: pv.verdict === 'pending' }) : false;
         io.emit('listing-changed', { id: r.listing.id });
-        res.json({ ok: true, listing: r.listing, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
+        res.json({ ok: true, listing: held ? { ...r.listing, pending: true } : r.listing, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
         // подписчикам на поиск: только о новых объявлениях
         if (searches && notifier && r.created && !held) {
             const full = listings.get(r.listing.id);
