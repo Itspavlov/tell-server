@@ -44,6 +44,7 @@ const { createMailer } = require('./src/mailer');
 
 async function start(env = process.env, logger = console) {
     const cfg = loadConfig(env);
+    logger.info?.(`Модерация: все новые карточки на проверку = ${cfg.moderationAll}, обязательные поля = ${cfg.strictCard}`);
     const express = require('express');
     const cors = require('cors');
     const { Server } = require('socket.io');
