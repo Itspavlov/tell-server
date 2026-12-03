@@ -96,7 +96,6 @@ function loadConfig(env = process.env) {
             maxConnectionsPerIp: 25,
             dupWindowMs: 5000,
             violationLimit: 8,
-            requestCooldownSec: intEnv(env, 'REQUEST_COOLDOWN_SEC', 60, 1, 3600),
             requestTtlDays: 14,
             // жильё: 7 дней в ленте, потом «Снято» (хозяин видит 90 дней), «Поднять» раз в 24 часа
             listingTtlDays: 7,

@@ -68,7 +68,7 @@ async function start(env = process.env, logger = console) {
     // фото объявлений и развлечений лежат файлами в data/photos; при первом запуске прежние снимки переносятся туда из JSON
     const photos = new PhotoStore({ dataDir: cfg.dataDir, maxBytes: cfg.limits.maxPhotoBytes, logger });
     await photos.init();
-    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, dailyListings: 100 }, logger, photos });
+    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger, photos });
     await listings.init();
     media.pinned = (id) => listings.usesWalk(id);   // лента кадров из видео живёт, пока есть объявление
     const requests = new RequestStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger, dayOf: (ts) => dayKey(ts, cfg.limits.serviceTz) });

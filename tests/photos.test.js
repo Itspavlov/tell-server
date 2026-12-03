@@ -24,7 +24,7 @@ async function setup() {
     const clock = { t: Date.parse('2027-06-10T12:00:00Z') }; const now = () => clock.t;
     const photos = new PhotoStore({ dataDir: cfg.dataDir, logger: silent, now }); await photos.init();
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent, now }); await accounts.init();
-    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, dailyListings: 100 }, now, logger: silent, photos }); await listings.init();
+    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, now, logger: silent, photos }); await listings.init();
     const services = new ServiceStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, now, logger: silent, photos }); await services.init();
     const r = await accounts.register('Хозяйка', 'correct horse 9');
     return { cfg, clock, now, photos, accounts, listings, services, u: { id: r.user.id, name: 'Хозяйка' } };
@@ -77,7 +77,7 @@ test('перенос: снимки из прежнего listings.json уход�
     const cfg = makeCfg();
     const old = { listings: { l_0123456789abcdef: { id: 'l_0123456789abcdef', ownerId: 'u_1', ownerName: 'Хозяйка', created: 1, publishedAt: Date.now(), updated: 1,
         ad: { type: 'rent', category: 'apartment', title: 'Старая студия', priceNum: 3000, price: '3 000', location: 'Архипо-Осиповка', description: '', photos: [PNG, PNG2], thumb: PNG, facts: [], amenities: [], terms: [], main: { priceNum: 3000, price: '3 000', guests: '', rooms: '', busy: [] }, units: [{ id: 'u1', name: 'Домик', priceNum: 1, price: '1', photos: [PNG2], busy: [], amenities: [] }] },
-        owner: { phone: '', about: '', avatar: '' } } }, quota: {} };
+        owner: { phone: '', about: '', avatar: '' } } } };
     fs.writeFileSync(path.join(cfg.dataDir, 'listings.json'), JSON.stringify(old));
     const photos = new PhotoStore({ dataDir: cfg.dataDir, logger: silent }); await photos.init();
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();

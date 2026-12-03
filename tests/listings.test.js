@@ -281,7 +281,7 @@ async function many(h, u, n, mk) {
 const mapQ = (o) => req({ query: o });
 
 test('карта: в кадре только своё, лишнее отсекается, без точки считается отдельно', async () => {
-    const { h, reg, store } = await setup({ dailyListings: 500 });
+    const { h, reg, store } = await setup();
     const u = await reg('Хозяйка');
     await many(h, u, 3, (i) => ({ title: 'Дом ' + i, coords: [44.89 + i * 0.001, 37.31] }));
     await many(h, u, 1, () => ({ title: 'Далеко', coords: [55.7, 37.6] }));
@@ -297,7 +297,7 @@ test('карта: в кадре только своё, лишнее отсека
 });
 
 test('карта: тысячи объявлений не тянем — кружки и ограничение числа меток', async () => {
-    const { h, reg, listings, store } = await setup({ dailyListings: 5000 });
+    const { h, reg, listings, store } = await setup();
     const u = await reg('Хозяйка');
     // быстрые вставки напрямую в хранилище, чтобы не гонять 600 сохранений через http
     const base = listings.data.listings;
@@ -320,7 +320,7 @@ test('карта: тысячи объявлений не тянем — круж
 });
 
 test('карта: фильтры как у подписки на поиск, кривые параметры', async () => {
-    const { h, reg, store } = await setup({ dailyListings: 500 });
+    const { h, reg, store } = await setup();
     const u = await reg('Хозяйка');
     await many(h, u, 1, () => ({ title: 'Дёшево', priceNum: 1000 }));
     await many(h, u, 1, () => ({ title: 'Дорого', priceNum: 9000, coords: [44.891, 37.311] }));

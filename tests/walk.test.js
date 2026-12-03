@@ -20,7 +20,7 @@ const WALK = (id, o = {}) => ({ id, n: 30, cols: 6, w: 640, h: 360, ...o });
 async function setup() {
     const cfg = makeCfg(); let t = Date.parse('2027-03-10T12:00:00Z'); const now = () => t;
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
-    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, dailyListings: 50 }, logger: silent }); await listings.init();
+    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await listings.init();
     const media = new MediaStore({ dataDir: cfg.dataDir, logger: silent, now: () => t }); await media.init();
     media.pinned = (id) => listings.usesWalk(id);
     const store = await makeStore(cfg);

@@ -11,7 +11,7 @@ const { fail } = require('./validate');
 const { nameKey } = require('./accounts');
 const { cleanFilter, matches: matchesFilter } = require('./searches');
 const { findDupe } = require('./dupes');
-const { MAX_CARDS, COOLDOWN_MS } = require('./limits');
+const { MAX_CARDS } = require('./limits');
 
 function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
     const ipOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
@@ -855,25 +855,15 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     const SECTION_TITLE = { housing: 'Жильё', work: 'Работа', trips: 'Поездки', services: 'Развлечения' };
     const isVerified = (user, sec) => !!(accounts && accounts.verifiedOf && accounts.verifiedOf(user.id, sec));
     const sectionOf = (raw) => (['housing', 'work', 'trips', 'services'].includes(raw) ? raw : 'housing');
-    function paceFmt(sec) { const m = Math.ceil(sec / 60), h = Math.floor(m / 60), mm = m % 60; return h ? h + ' ч' + (mm ? ' ' + mm + ' мин' : '') : mm + ' мин'; }
-    // Кулдаун 2 часа общий на все разделы: проверяем только при создании новой карточки
-    function cooldownBlock(res, waitMs) {
-        return res.status(429).json({
-            ok: false, code: 'COOLDOWN', waitMs,
-            message: `Следующая публикация через ${paceFmt(Math.ceil(waitMs / 1000))}. Правка, «вернуть в ленту» и поднятие в топ работают сразу`
-        });
-    }
     function tooManyBlock(res, n) {
         return res.status(409).json({
             ok: false, code: 'TOO_MANY', cardsCount: n, maxCards: MAX_CARDS,
             message: `У вас ${n} объявлений. Удалите одно или объедините варианты`
         });
     }
-    // Перед новой карточкой: кулдаун и 20 всего. Для правки, republish и прочего не вызывается.
+    // Перед новой карточкой проверяем только «20 всего». Для правки, republish и прочего не вызывается.
     function publishCheck(res, user) {
         if (!limits) return true;
-        const cd = limits.cooldown(user.id);
-        if (cd.waitMs > 0) { cooldownBlock(res, cd.waitMs); return false; }
         const n = limits.countCards(user.id, { listings, requests, services });
         if (n >= MAX_CARDS) { tooManyBlock(res, n); return false; }
         return true;
@@ -995,11 +985,11 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     const listingFail = (res, r) => res.status(
         r.code === 'LISTING_NOT_FOUND' ? 404 : (r.code === 'NOT_OWNER' || r.code === 'NOT_VERIFIED') ? 403 : r.code === 'LISTING_ARCHIVED' ? 409 :
         (r.code === 'STORE_UNAVAILABLE' || r.code === 'LISTINGS_FULL') ? 503 : (r.code === 'DAILY_LIMIT' || r.code === 'BUMP_WAIT') ? 429 : 400
-    ).json({ ok: false, code: r.code, message: r.message, quota: r.quota, ...(r.wait ? { wait: r.wait } : {}) });
+    ).json({ ok: false, code: r.code, message: r.message, ...(r.wait ? { wait: r.wait } : {}) });
 
     // ---------- запросы арендаторов ----------
     const requestFail = (res, r) => res.status(
-        (r.code === 'REQUEST_NOT_FOUND' || r.code === 'LISTING_NOT_FOUND') ? 404 : r.code === 'NOT_OWNER' ? 403 : r.code === 'REQUEST_WAIT' ? 429 :
+        (r.code === 'REQUEST_NOT_FOUND' || r.code === 'LISTING_NOT_FOUND') ? 404 : r.code === 'NOT_OWNER' ? 403 : 
         r.code === 'BUMP_WAIT' ? 429 :
         r.code === 'STORE_UNAVAILABLE' ? 503 : (r.code === 'REQUEST_DUPLICATE' || r.code === 'REQUEST_CLOSED' || r.code === 'OFFER_DUPLICATE' || r.code === 'OFFER_MISMATCH') ? 409 : 400
     ).json({ ok: false, code: r.code, message: r.message, wait: r.wait });
@@ -1051,7 +1041,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (user && listings) out.forEach(r => { if (r.mine && r.status === 'active') { r.matchCount = requests.countMatches(requests.data.requests[r.id], listings); r.similarCount = requests.countSimilar(requests.data.requests[r.id], listings); r.offerCount = requests.offerCount(r.id); } });
         const shown = mine ? out : hideFor('request', out, user ? user.id : null);
         withOwner(shown);
-        res.json({ ok: true, requests: shown, cooldown: user ? requests.cooldown(user.id) : 0 });
+        res.json({ ok: true, requests: shown });
     }
 
     // Фото автомобиля: только свои загруженные снимки (id из /api/media), до 3 штук.

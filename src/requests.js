@@ -187,13 +187,6 @@ class RequestStore {
         };
     }
 
-    // Сколько секунд осталось до следующего запроса
-    cooldown(userId) {
-        const cd = (this.limits.requestCooldownSec || 60) * 1000;
-        const last = this.data.lastPost[userId] || 0;
-        return Math.max(0, Math.ceil((last + cd - this.now()) / 1000));
-    }
-
     list({ viewerId = null, status = 'active', category = '', city = '', mine = false, limit = 100, section = '', kind = '' } = {}) {
         const c = String(city || '').trim().toLowerCase();
         const filtered = Object.values(this.data.requests)

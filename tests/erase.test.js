@@ -39,7 +39,7 @@ async function setup() {
     const dms = new DmStore({ dataDir: d, accounts, limits: cfg.limits, media, logger: lg, now }); await dms.init();
     const groups = new GroupStore({ dataDir: d, accounts, limits: cfg.limits, media, logger: lg, now }); await groups.init();
     const adReacts = new AdReactions({ dataDir: d, logger: lg }); await adReacts.init();
-    const listings = new ListingStore({ dataDir: d, accounts, limits: { ...cfg.limits, dailyListings: 100 }, now, logger: lg }); await listings.init();
+    const listings = new ListingStore({ dataDir: d, accounts, limits: cfg.limits, now, logger: lg }); await listings.init();
     const requests = new RequestStore({ dataDir: d, limits: cfg.limits, now, logger: lg }); await requests.init();
     const inbox = new Inbox({ dataDir: d, now, logger: lg }); await inbox.init();
     const favorites = new FavoriteStore({ dataDir: d, logger: lg }); await favorites.init();

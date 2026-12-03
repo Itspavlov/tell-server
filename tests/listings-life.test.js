@@ -25,7 +25,7 @@ function mk(over = {}) {
     const clock = { t: T0 };
     const accounts = { byId: () => null };
     const listings = new ListingStore({
-        dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, dailyListings: 1000, ...over }, logger: silent, now: () => clock.t
+        dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, ...over }, logger: silent, now: () => clock.t
     });
     return { cfg, clock, listings, accounts };
 }
@@ -152,14 +152,14 @@ test('после «Опубликовать снова» уведомления 
 test('миграция: продажа удаляется с копией, у старых карточек появляется полный срок с момента запуска', async () => {
     const cfg = makeCfg();
     const clock = { t: T0 };
-    const mkStore = () => new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: { ...cfg.limits, dailyListings: 1000 }, logger: silent, now: () => clock.t });
+    const mkStore = () => new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: cfg.limits, logger: silent, now: () => clock.t });
     const base = { ownerId: 'u_1', ownerName: 'Хозяин', owner: { phone: '', about: '', avatar: '' } };
     const oldAd = (type, title) => ({ type, category: 'apartment', title, priceNum: 1000, price: '1000', location: '', description: '', photos: [], thumb: '', facts: [], terms: [], amenities: [], rules: [], busy: [], form: {}, coords: null, beach: null, since: 2024 });
     fs.writeFileSync(path.join(cfg.dataDir, 'listings.json'), JSON.stringify({
         listings: {
             l_aaaaaaaaaaaaaaaa: { ...base, id: 'l_aaaaaaaaaaaaaaaa', created: T0 - 30 * D, updated: T0 - 20 * D, ad: oldAd('rent', 'Аренда старая') },
             l_bbbbbbbbbbbbbbbb: { ...base, id: 'l_bbbbbbbbbbbbbbbb', created: T0 - 40 * D, updated: T0 - 40 * D, ad: oldAd('sale', 'Продам дом') }
-        }, quota: {}
+        }
     }));
     const st = mkStore(); await st.init();
     assert.deepEqual(st.removedSales.map(x => x.id), ['l_bbbbbbbbbbbbbbbb']);
@@ -187,7 +187,7 @@ test('миграция: не удалось сохранить копию — п
     const cfg = makeCfg();
     const file = path.join(cfg.dataDir, 'listings.json');
     const base = { ownerId: 'u_1', ownerName: 'Хозяин', owner: { phone: '', about: '', avatar: '' }, created: T0, updated: T0 };
-    fs.writeFileSync(file, JSON.stringify({ listings: { l_cccccccccccccccc: { ...base, id: 'l_cccccccccccccccc', ad: { type: 'sale', title: 'Продам', photos: [] } } }, quota: {} }));
+    fs.writeFileSync(file, JSON.stringify({ listings: { l_cccccccccccccccc: { ...base, id: 'l_cccccccccccccccc', ad: { type: 'sale', title: 'Продам', photos: [] } } } }));
     const real = require('fs').promises;
     const fsImpl = { ...real, open: async (p, ...a) => { if (String(p).includes('listings-sales-removed')) throw new Error('disk full'); return real.open(p, ...a); } };
     const st = new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: cfg.limits, logger: silent, now: () => T0, fsImpl });
@@ -206,7 +206,7 @@ async function setupHttp() {
     const cfg = makeCfg();
     const clock = { t: Date.now() };
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
-    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, dailyListings: 100 }, logger: silent, now: () => clock.t }); await listings.init();
+    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent, now: () => clock.t }); await listings.init();
     const store = await makeStore(cfg);
     const io = makeIo();
     const admin = createAdmin({ token: '', dataDir: cfg.dataDir, logger: silent });
@@ -347,7 +347,7 @@ test('варианты: карточки первой версии (все ва�
     l.ad.units = [UNIT(1, 4000, { busy: ['2027-07-01'] }), UNIT(2, 3000)];
     l.ad.priceNum = 3000; l.ad.price = 'от 3000 ₽/сут';
     await listings.file.save(listings.data);
-    const again = new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: { ...cfg.limits, dailyListings: 1000 }, logger: silent, now: () => clock.t });
+    const again = new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: cfg.limits, logger: silent, now: () => clock.t });
     await again.init();
     const m = again.get(id, true, 'u_1');
     assert.equal(m.main.priceNum, 4000);
@@ -362,7 +362,7 @@ test('варианты: карточки первой версии (все ва�
 test('миграция: у старых карточек убираются «Как заселиться» и «Правила»', async () => {
     const cfg = makeCfg();
     const clock = { t: T0 };
-    const mkStore = () => new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: { ...cfg.limits, dailyListings: 1000 }, logger: silent, now: () => clock.t });
+    const mkStore = () => new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: cfg.limits, logger: silent, now: () => clock.t });
     const base = { ownerId: 'u_1', ownerName: 'Хозяин', owner: { phone: '', about: '', avatar: '' } };
     const ad = {
         type: 'rent', category: 'apartment', title: 'Квартира', priceNum: 1000, price: '1000', location: '', description: '',
@@ -372,7 +372,7 @@ test('миграция: у старых карточек убираются «К
         form: { rooms: '1', guests: '2', from: '14:00', out: '12:00', deposit: '2000', how: 'Встречу лично', rules: 'Без вечеринок' }
     };
     fs.writeFileSync(path.join(cfg.dataDir, 'listings.json'), JSON.stringify({
-        listings: { l_cccccccccccccccc: { ...base, id: 'l_cccccccccccccccc', created: T0 - 2 * D, updated: T0 - 2 * D, ad } }, quota: {}
+        listings: { l_cccccccccccccccc: { ...base, id: 'l_cccccccccccccccc', created: T0 - 2 * D, updated: T0 - 2 * D, ad } }
     }));
 
     const st = mkStore(); await st.init();

@@ -15,7 +15,7 @@ const AD = (extra = {}) => ({
 function mk(t0 = T0) {
     const cfg = makeCfg();
     const clock = { t: t0 };
-    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: { ...cfg.limits, dailyListings: 1000 }, logger: silent, now: () => clock.t });
+    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts: { byId: () => null }, limits: cfg.limits, logger: silent, now: () => clock.t });
     return { clock, listings };
 }
 const u = { id: 'u_1', name: 'Хозяин' };

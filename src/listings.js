@@ -173,7 +173,7 @@ class ListingStore {
         this.limits = limits;
         this.now = now;
         this.logger = logger;
-        this.data = { listings: {}, quota: {} };
+        this.data = { listings: {} };
         this.bytes = 0;
     }
 
@@ -204,7 +204,7 @@ class ListingStore {
 
     async init() {
         const d = await this.file.load({ listings: {} });
-        this.data = { listings: d.listings || {}, quota: d.quota || {} };
+        this.data = { listings: d.listings || {} };
         this.removedSales = [];        // кого и что удалила миграция (server.js сообщает хозяевам и чистит связанное)
         const changed = await this._migrate();
         const moved = await this._migratePhotos();
@@ -669,12 +669,10 @@ class ListingStore {
 // Удаление всех объявлений пользователя (при удалении аккаунта). Возвращает id удалённых
 ListingStore.prototype.eraseUser = async function (userId) {
     const gone = Object.values(this.data.listings).filter(l => l.ownerId === userId);
-    if (!gone.length && !this.data.quota[userId]) return [];
-    const quotaPrev = this.data.quota[userId];
+    if (!gone.length) return [];
     for (const l of gone) delete this.data.listings[l.id];
-    delete this.data.quota[userId];
     try { await this.file.save(this.data); }
-    catch (e) { for (const l of gone) this.data.listings[l.id] = l; if (quotaPrev !== undefined) this.data.quota[userId] = quotaPrev; throw e; }
+    catch (e) { for (const l of gone) this.data.listings[l.id] = l; throw e; }
     this.bytes = JSON.stringify(this.data).length;
     return gone.map(l => l.id);
 };

@@ -34,17 +34,15 @@ test('фильтр: обычные карточки проходят (парко
     assert.equal(checkContent('work', { title: 'Нужен повар', text: 'график 2/2, сайт cafe.ru' }).ok, true);
 });
 
-test('новый аккаунт: кулдаун 2 часа после первой публикации, карточек пока нет', async () => {
+test('новый аккаунт: карточек нет, код приглашения выдаётся', async () => {
     const cfg = makeCfg();
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
     const invites = new InviteStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await invites.init();
     const limits = createLimits({ accounts, logger: silent });
     const r = await accounts.register('Новичок', 'correct horse 9');
     const id = (r.user || r.value.user || r.value).id;
-    assert.equal(limits.cooldown(id).waitMs, 0);                  // сразу после регистрации публиковать можно
-    await limits.markPublished(id);
-    assert.ok(limits.cooldown(id).waitMs > 0);                    // 2 часа до следующей карточки
-    assert.equal(limits.countCards(id, {}), 0);
+    await limits.markPublished(id);                                   // метка для статистики ставится…
+    assert.equal(limits.countCards(id, {}), 0);                       // …но она ничего не блокирует
     assert.equal(await invites.ensureCode(id) ? true : false, true);   // код приглашения выдаётся
 });
 
@@ -94,7 +92,7 @@ test('HTTP: «Продам авто» в «Жилье» отклоняется �
     const { ListingStore } = require('../src/listings');
     const cfg = makeCfg();
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
-    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, dailyListings: 100 }, logger: silent }); await listings.init();
+    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await listings.init();
     const store = await makeStore(cfg);
     const admin = createAdmin({ token: '', dataDir: cfg.dataDir, logger: silent });
     const h = createHandlers({ cfg, store, admin, accounts, listings, limiters: limiters(cfg), io: makeIo(), logger: silent });
@@ -121,7 +119,7 @@ test('проверка перед показом: первая карточка 
     const { ListingStore } = require('../src/listings');
     const cfg = makeCfg();
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
-    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: { ...cfg.limits, dailyListings: 100 }, logger: silent }); await listings.init();
+    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await listings.init();
     const reports = new ReportStore({ dataDir: cfg.dataDir, logger: silent, hideAt: 3 }); await reports.init();
     const store = await makeStore(cfg);
     const admin = createAdmin({ token: '', dataDir: cfg.dataDir, logger: silent });

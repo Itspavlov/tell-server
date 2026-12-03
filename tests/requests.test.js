@@ -8,7 +8,6 @@ const { createHandlers } = require('../src/http');
 const { createAdmin } = require('../src/admin');
 const { createLimits } = require('../src/limits');
 const { makeCfg, makeStore, makeIo, limiters, silent, PNG } = require('./helpers');
-const { COOLDOWN_MS } = require('../src/invites');
 
 const PW = 'correct horse 9';
 const DAY = 86400000;
@@ -88,7 +87,6 @@ test('запрос: правка без лимита и без подъёма в
     assert.equal(e.ok, true);
     assert.equal(e.request.budget, 4000);
     assert.deepEqual(requests.list({ viewerId: a.id }).map(r => r.id), [second.id, first.id], 'порядок не изменился');
-    assert.equal(requests.cooldown(a.id) > 0, true, 'правка не сбросила и не обошла таймер');
     await store.close();
 });
 
@@ -109,13 +107,13 @@ test('запрос: статусы и срок актуальности', async 
     await store.close();
 });
 
-test('запрос: сохраняется на диск и переживает перезапуск вместе с таймером', async () => {
+test('запрос: сохраняется на диск и переживает перезапуск', async () => {
     const { requests, reg, cfg, clock, store } = await setup();
     const a = await reg('Анна');
     await requests.create(a, REQ());
     const again = new RequestStore({ dataDir: cfg.dataDir, limits: cfg.limits, now: () => clock.t, logger: silent }); await again.init();
     assert.equal(again.list({ viewerId: a.id }).length, 1);
-    assert.equal(again.cooldown(a.id), 60);
+    assert.equal(again.list({ viewerId: a.id })[0].city, 'Адлер');
     await store.close();
 });
 
@@ -126,21 +124,20 @@ test('запрос: при сбое записи ничего не остаёт�
     const rs = new RequestStore({ dataDir: cfg.dataDir + '/x', limits: cfg.limits, now: () => clock.t, logger: silent, fsImpl: bad }); await rs.init();
     assert.equal((await rs.create(a, REQ())).code, 'STORE_UNAVAILABLE');
     assert.equal(rs.list({ viewerId: a.id }).length, 0);
-    assert.equal(rs.cooldown(a.id), 0);
     await store.close();
 });
 
-test('HTTP запросы: вход обязателен, список открыт, таймер в ответе', async () => {
+test('HTTP запросы: вход обязателен, список открыт, без таймера', async () => {
     const { h, reg, store } = await setup();
     const a = await reg('Анна');
     const hdr = { authorization: 'Bearer ' + a.token };
     let r = res(); await h.requestCreate(req({ body: REQ() }), r); assert.equal(r.code, 401);
     r = res(); await h.requestCreate(req({ headers: hdr, body: REQ() }), r); assert.equal(r.code, 200);
     const id = r.body.request.id;
-    r = res(); await h.requestCreate(req({ headers: hdr, body: REQ({ city: 'Сочи' }) }), r); assert.equal(r.code, 429); assert.ok(r.body.waitMs > 0);
-    r = res(); h.requestsList(req(), r); assert.equal(r.body.requests.length, 1); assert.equal(r.body.cooldown, 0);
+    r = res(); await h.requestCreate(req({ headers: hdr, body: REQ({ city: 'Сочи' }) }), r); assert.equal(r.code, 200);   // вторую можно сразу
+    r = res(); h.requestsList(req(), r); assert.equal(r.body.requests.length, 2);
     r = res(); h.requestsList(req({ query: { mine: '1' } }), r); assert.equal(r.code, 401);
-    r = res(); h.requestsList(req({ headers: hdr, query: { mine: '1' } }), r); assert.equal(r.body.requests.length, 1); assert.ok(r.body.cooldown > 0);
+    r = res(); h.requestsList(req({ headers: hdr, query: { mine: '1' } }), r); assert.equal(r.body.requests.length, 2);
     r = res(); await h.requestStatus(req({ headers: hdr, params: { id }, body: { status: 'closed' } }), r); assert.equal(r.body.request.status, 'closed');
     r = res(); await h.requestStatus(req({ headers: hdr, params: { id }, body: { status: 'active' } }), r); assert.equal(r.code, 400);
     await store.close();
@@ -154,7 +151,6 @@ test('объявления: правка не тратит ни кулдаун, 
     let r = await save(1); assert.equal(r.code, 200, JSON.stringify(r.body));
     const id = r.body.listing.id;
     r = await save('1 правка', id); assert.equal(r.code, 200, 'правка бесплатна');
-    clock.t += COOLDOWN_MS + 1000;
     r = await save(2); assert.equal(r.code, 200, JSON.stringify(r.body));
     await store.close();
 });

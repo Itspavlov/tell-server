@@ -8,7 +8,7 @@ const { RequestStore } = require('../src/requests');
 const { ServiceStore } = require('../src/services');
 const { InviteStore } = require('../src/invites');
 const { FriendStore } = require('../src/friends');
-const { createLimits, MAX_CARDS, COOLDOWN_MS } = require('../src/limits');
+const { createLimits, MAX_CARDS } = require('../src/limits');
 const { createHandlers } = require('../src/http');
 const { createAdmin } = require('../src/admin');
 const { makeCfg, makeStore, makeIo, limiters, silent, PNG } = require('./helpers');
@@ -58,14 +58,13 @@ test('приглашения: код один на человека, ссылк�
     await store.close();
 });
 
-test('кулдаун 2 часа: COOLDOWN, через 2 часа создаётся; правка и «вернуть в ленту» не проверяют', async () => {
+test('публикация без ожидания: несколько карточек подряд создаются сразу, правка и «вернуть в ленту» тоже', async () => {
     const { h, reg, clock, listings, store } = await setup();
     const a = await reg('Тарас');
     let r = res(); await h.listingSave(req({ headers: a.hdr, body: AD(1) }), r);
     assert.equal(r.code, 200, JSON.stringify(r.body));
-    r = res(); await h.listingSave(req({ headers: a.hdr, body: AD(2) }), r);   // вторая сразу
-    assert.equal(r.code, 429); assert.equal(r.body.code, 'COOLDOWN'); assert.ok(r.body.waitMs > 0);
-    clock.t += COOLDOWN_MS + 1000;
+    r = res(); await h.listingSave(req({ headers: a.hdr, body: AD(2) }), r);   // вторая сразу — без паузы
+    assert.equal(r.code, 200, JSON.stringify(r.body));
     r = res(); await h.listingSave(req({ headers: a.hdr, body: AD(3) }), r);
     assert.equal(r.code, 200, JSON.stringify(r.body));
     const first = listings.raws().find(l => l.ad.title === 'Студия 1');
@@ -79,14 +78,13 @@ test('кулдаун 2 часа: COOLDOWN, через 2 часа создаёт�
 
 
 test('20 карточек всего: TOO_MANY, удаление освобождает слот', async () => {
-    const { h, reg, clock, store, cards } = await setup();
+    const { h, reg, store, cards } = await setup();
     const a = await reg('Много');
     const ids = [];
     for (let i = 1; i <= MAX_CARDS; i++) {
         const r = res(); await h.listingSave(req({ headers: a.hdr, body: AD(i) }), r);
         assert.equal(r.code, 200, 'карточка ' + i + ': ' + JSON.stringify(r.body));
         ids.push(r.body.listing.id);
-        clock.t += COOLDOWN_MS + 1000;
     }
     let r = res(); await h.listingSave(req({ headers: a.hdr, body: AD(99) }), r);
     assert.equal(r.code, 409); assert.equal(r.body.code, 'TOO_MANY');
@@ -105,21 +103,16 @@ test('дубли: точный, похожий с force и вариант ряд
     const put = async (ad) => { const r = res(); await h.listingSave(req({ headers: a.hdr, body: ad }), r); return r; };
     let r = await put(AD(1));
     assert.equal(r.code, 200, JSON.stringify(r.body));
-    clock.t += COOLDOWN_MS + 1000;
     r = await put(AD(1));                                      // тот же текст, место и цена
     assert.equal(r.code, 409); assert.equal(r.body.code, 'DUPLICATE_EXACT'); assert.ok(r.body.existingId);
     const same = { location: 'Анапа, улица 1, дом 1', priceNum: 1550, price: '1 550' };
-    clock.t += COOLDOWN_MS + 1000;
     r = await put(AD(2, same));                                 // цена +3%, название похоже
     assert.equal(r.code, 409); assert.equal(r.body.code, 'DUPLICATE_SIMILAR');
-    clock.t += COOLDOWN_MS + 1000;
     r = await put({ ...AD(2, same), force: true });
     assert.equal(r.code, 200, JSON.stringify(r.body));
     const near = { coords: [44.3661, 38.5301] };
-    clock.t += COOLDOWN_MS + 1000;
     r = await put(AD(3, { ...near, title: 'Домик у моря' }));
     assert.equal(r.code, 200, JSON.stringify(r.body));
-    clock.t += COOLDOWN_MS + 1000;
     r = await put(AD(4, { coords: [44.36615, 38.53015], title: 'Домик с террасой' }));
     assert.equal(r.code, 200, JSON.stringify(r.body));
     assert.ok(r.body.variantOf, 'ожидали variantOf');           // рядом (до 50 м), другое название
@@ -127,7 +120,7 @@ test('дубли: точный, похожий с force и вариант ряд
     await store.close();
 });
 
-test('HTTP: /api/friends отдаёт номер аккаунта, друзей и лимиты; старый /api/invites/me жив', async () => {
+test('HTTP: /api/friends отдаёт номер аккаунта, друзей и сколько карточек занято', async () => {
     const { h, reg, store } = await setup();
     const a = await reg('Профиль');
     let r = res(); await h.friendsMe(req({ headers: a.hdr }), r);
@@ -137,11 +130,9 @@ test('HTTP: /api/friends отдаёт номер аккаунта, друзей 
     assert.deepEqual(r.body.incoming, []);
     assert.equal(r.body.cardsCount, 0);
     assert.equal(r.body.maxCards, 20);
-    assert.equal(r.body.cooldownMs, 0);
     r = res(); await h.listingSave(req({ headers: a.hdr, body: AD(1) }), r);
     assert.equal(r.code, 200, JSON.stringify(r.body));
     r = res(); await h.friendsMe(req({ headers: a.hdr }), r);
     assert.equal(r.body.cardsCount, 1);
-    assert.ok(r.body.cooldownMs > 0);
     await store.close();
 });
