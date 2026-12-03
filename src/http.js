@@ -51,6 +51,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const wcheck = weapons ? await weapons.selfTest(false) : 'off';
         res.json({
             ok: true,
+            moderationAll: !!(cfg && cfg.moderationAll === true),   // все новые карточки — на ручную модерацию?
             nsfw: nsfw ? nsfw.status() : 'off', nsfwCheck: check,
             weapons: weapons ? weapons.status() : 'off', weaponsCheck: wcheck
         });
