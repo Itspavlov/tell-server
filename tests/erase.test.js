@@ -9,7 +9,6 @@ const { Inbox } = require('../src/inbox');
 const { FavoriteStore } = require('../src/favorites');
 const { ReviewStore } = require('../src/reviews');
 const { ServiceStore } = require('../src/services');
-const { DvizStore } = require('../src/dviz');
 const { SearchStore } = require('../src/searches');
 const { InviteStore } = require('../src/invites');
 const { PushStore } = require('../src/push');
@@ -46,7 +45,6 @@ async function setup() {
     const favorites = new FavoriteStore({ dataDir: d, logger: lg }); await favorites.init();
     const reviews = new ReviewStore({ dataDir: d, accounts, dms, now, logger: lg }); await reviews.init(); listings.reviews = reviews;
     const services = new ServiceStore({ dataDir: d, accounts, now, logger: lg }); await services.init();
-    const dviz = new DvizStore({ dataDir: d, accounts, services, now, logger: lg }); await dviz.init();
     const searches = new SearchStore({ dataDir: d, now, logger: lg }); await searches.init();
     const invites = new InviteStore({ dataDir: d, accounts, limits: cfg.limits, now, logger: lg }); await invites.init();
     const pushStore = new PushStore({ dataDir: d, logger: lg, now }); await pushStore.init();
@@ -55,9 +53,9 @@ async function setup() {
     const io = makeIo(); const kicked = [];
     io.in = (room) => ({ disconnectSockets: () => kicked.push(room) });
     const admin = createAdmin({ token: TOKEN, dataDir: d, logger: lg });
-    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, dviz, searches, media, dms, invites, groups, adReacts, reports, pushStore, limiters: limiters(cfg), io, logger: lg });
+    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, searches, media, dms, invites, groups, adReacts, reports, pushStore, limiters: limiters(cfg), io, logger: lg });
     const reg = async (n, verified) => { const u = await accounts.register(n, PW); if (verified) await accounts.setVerified(nameKey(n), true); return { ...accounts.authenticate(u.token), token: u.token }; };
-    return { cfg, clock, accounts, listings, requests, inbox, favorites, reviews, services, dviz, searches, invites, pushStore, media, dms, groups, adReacts, reports, store, io, kicked, h, reg, d };
+    return { cfg, clock, accounts, listings, requests, inbox, favorites, reviews, services, searches, invites, pushStore, media, dms, groups, adReacts, reports, store, io, kicked, h, reg, d };
 }
 
 test('удаление аккаунта: пароль обязателен, чужие данные остаются, свои исчезают везде', async () => {
@@ -67,8 +65,6 @@ test('удаление аккаунта: пароль обязателен, чу
     const lb = (await s.listings.save(B, { ad: AD(), profile: {} })).listing.id;
     await s.requests.create(A, REQ()); const rb = (await s.requests.create(B, REQ())).request;
     const sa = (await s.services.save(A, SV())).service, sb = (await s.services.save(B, SV())).service;
-    const dva = (await s.dviz.create(A, DV())).event, dvb = (await s.dviz.create(B, DV())).event;
-    await s.dviz.comment(A, dvb.id, 'Я с вами!'); await s.dviz.toggleJoin(A, dvb.id);
     s.reviews.data.items.rv_a = { id: 'rv_a', listingId: lb, ownerId: B.id, authorId: A.id, authorName: 'Анна', rating: 5, text: 'Отлично', created: 1 };
     s.reviews.data.items.rv_b = { id: 'rv_b', listingId: la, ownerId: A.id, authorId: B.id, authorName: 'Борис', rating: 4, text: 'Хорошо', created: 2 };
     s.reviews._index(); await s.reviews.file.save(s.reviews.data);
@@ -103,9 +99,7 @@ test('удаление аккаунта: пароль обязателен, чу
     assert.equal(s.requests.list ? Object.values(s.requests.data.requests).filter(x => x.ownerId === A.id).length : 0, 0);
     assert.ok(s.requests.data.requests[rb.id], 'чужой запрос жив');
     assert.equal(s.services.data.items[sa.id], undefined); assert.ok(s.services.data.items[sb.id]);
-    assert.equal(s.dviz.data.items[dva.id], undefined);
-    const live = s.dviz.data.items[dvb.id]; assert.ok(live);
-    assert.equal(live.comments.length, 0, 'комментарии Анны ушли'); assert.equal(live.joins.length, 0, 'её отклик ушёл');
+
     assert.equal(s.reviews.data.items.rv_a, undefined, 'её отзыв ушёл'); assert.equal(s.reviews.data.items.rv_b, undefined, 'отзыв на её объявление ушёл');
     assert.deepEqual(s.favorites.ids(A.id), []); assert.deepEqual(s.favorites.ids(B.id), [lb], 'избранное Бориса цело');
     assert.deepEqual(s.searches.list(A.id), []);
@@ -158,7 +152,6 @@ test('жалобы на контент: создать, повтор, своё, 
     const A = await s.reg('Анна', true), B = await s.reg('Борис', true);
     const lb = (await s.listings.save(B, { ad: AD(), profile: {} })).listing.id;
     const sv = (await s.services.save(B, SV())).service.id;
-    const dv = (await s.dviz.create(B, DV())).event.id;
     const rqst = (await s.requests.create(B, REQ())).request.id;
     const send = async (tok, body) => { const r = res(); await s.h.reportCreate(rq(tok, { body }), r); return r; };
 
@@ -166,11 +159,10 @@ test('жалобы на контент: создать, повтор, своё, 
     let r = await send(A.token, { kind: 'listing', targetId: lb, reason: 'spam', text: 'Реклама' });
     assert.equal(r.code, 201);
     assert.equal((await send(A.token, { kind: 'listing', targetId: lb, reason: 'spam' })).code, 409, 'повтор в тот же день');
-    for (const [kind, id] of [['service', sv], ['dviz', dv], ['request', rqst], ['user', B.id]]) assert.equal((await send(A.token, { kind, targetId: id, reason: 'abuse' })).code, 201, kind);
+    for (const [kind, id] of [['service', sv], ['request', rqst], ['user', B.id]]) assert.equal((await send(A.token, { kind, targetId: id, reason: 'abuse' })).code, 201, kind);
     assert.equal((await send(B.token, { kind: 'listing', targetId: lb, reason: 'spam' })).code, 400, 'на своё нельзя');
     assert.equal((await send(A.token, { kind: 'listing', targetId: 'l_нет', reason: 'spam' })).code, 404);
     assert.equal((await send(A.token, { kind: 'нечто', targetId: lb, reason: 'spam' })).code, 404, 'неизвестный вид — не найден');
-    assert.equal((await send(A.token, { kind: 'dviz', targetId: dv, reason: 'пустяк' })).code, 400, 'причина из списка');
 
     // сообщение в комнате
     s.store.data.chat = s.store.data.chat || [];
@@ -180,15 +172,15 @@ test('жалобы на контент: создать, повтор, своё, 
     // панель модератора
     let a = res(); await s.h.adminContentReports(rq(null), a); assert.equal(a.code, 401);
     a = res(); await s.h.adminContentReports(rq(null, { headers: { authorization: 'Bearer ' + TOKEN } }), a);
-    assert.equal(a.code, 200); assert.equal(a.body.reports.length, 6);
+    assert.equal(a.code, 200); assert.equal(a.body.reports.length, 5);
     const first = a.body.reports.find(x => x.kind === 'listing');
     assert.equal(first.ownerName, 'Борис'); assert.equal(first.title, 'Студия у моря'); assert.equal(first.reporterName, 'Анна');
     const c = res(); await s.h.adminContentReportClose(rq(null, { headers: { authorization: 'Bearer ' + TOKEN }, params: { id: first.id }, body: { note: 'удалено' } }), c);
     assert.equal(c.code, 200);
-    a = res(); await s.h.adminContentReports(rq(null, { headers: { authorization: 'Bearer ' + TOKEN } }), a); assert.equal(a.body.reports.length, 5);
+    a = res(); await s.h.adminContentReports(rq(null, { headers: { authorization: 'Bearer ' + TOKEN } }), a); assert.equal(a.body.reports.length, 4);
     // после перезапуска жалобы на месте
     const again = new ReportStore({ dataDir: s.d, logger: silent }); await again.init();
-    assert.equal(again.list({ status: 'all' }).length, 6);
+    assert.equal(again.list({ status: 'all' }).length, 5);
     await s.store.close();
 });
 
@@ -267,30 +259,27 @@ test('автоскрытие: три разные жалобы скрывают 
     for (const x of R) s.accounts.data.users[x.id].createdAt = s.clock.t - 3 * 86400000;    // аккаунты старше суток
     const lid = (await s.listings.save(O, { ad: AD(), profile: {} })).listing.id;
     const sid = (await s.services.save(O, SV())).service.id;
-    const did = (await s.dviz.create(O, DV())).event.id;
     const qid = (await s.requests.create(O, REQ())).request.id;
     const rep = async (u, kind, id) => { const r = res(); await s.h.reportCreate(rq(u.token, { body: { kind, targetId: id, reason: 'spam' } }), r); return r.code; };
     const seen = async (kind, who) => {
         const t = who && who.token;
         const l = res(); s.h.listingsList(rq(t), l);
         const sl = res(); s.h.servicesList(rq(t), sl);
-        const dl = res(); s.h.dvizList(rq(t), dl);
         const rl = res(); s.h.requestsList(rq(t), rl);
-        return { l: l.body.listings.length, s: sl.body.services.length, d: dl.body.events.length, r: rl.body.requests.length };
+        return { l: l.body.listings.length, s: sl.body.services.length, r: rl.body.requests.length };
     };
-    assert.deepEqual(await seen(null, null), { l: 1, s: 1, d: 1, r: 1 });
-    for (const [kind, id] of [['listing', lid], ['service', sid], ['dviz', did], ['request', qid]]) {
+    assert.deepEqual(await seen(null, null), { l: 1, s: 1, r: 1 });
+    for (const [kind, id] of [['listing', lid], ['service', sid], ['request', qid]]) {
         assert.equal(await rep(R[0], kind, id), 201); assert.equal(await rep(R[1], kind, id), 201);
     }
-    assert.deepEqual(await seen(null, null), { l: 1, s: 1, d: 1, r: 1 }, 'двух жалоб мало');
-    for (const [kind, id] of [['listing', lid], ['service', sid], ['dviz', did], ['request', qid]]) assert.equal(await rep(R[2], kind, id), 201);
-    assert.deepEqual(await seen(null, null), { l: 0, s: 0, d: 0, r: 0 }, 'скрыто для гостей');
-    assert.deepEqual(await seen(null, R[3]), { l: 0, s: 0, d: 0, r: 0 }, 'скрыто для других');
-    assert.deepEqual(await seen(null, O), { l: 1, s: 1, d: 1, r: 1 }, 'владелец видит своё');
+    assert.deepEqual(await seen(null, null), { l: 1, s: 1, r: 1 }, 'двух жалоб мало');
+    for (const [kind, id] of [['listing', lid], ['service', sid], ['request', qid]]) assert.equal(await rep(R[2], kind, id), 201);
+    assert.deepEqual(await seen(null, null), { l: 0, s: 0, r: 0 }, 'скрыто для гостей');
+    assert.deepEqual(await seen(null, R[3]), { l: 0, s: 0, r: 0 }, 'скрыто для других');
+    assert.deepEqual(await seen(null, O), { l: 1, s: 1, r: 1 }, 'владелец видит своё');
     // карточки по прямой ссылке
     const g1 = res(); s.h.listingGet(rq(null, { params: { id: lid } }), g1); assert.equal(g1.code, 404);
     const g2 = res(); s.h.serviceGet(rq(null, { params: { id: sid } }), g2); assert.equal(g2.code, 404);
-    const g3 = res(); s.h.dvizGet(rq(null, { params: { id: did } }), g3); assert.equal(g3.code, 404);
     const g4 = res(); s.h.listingGet(rq(O.token, { params: { id: lid } }), g4); assert.equal(g4.code, 200, 'владельцу карточка открывается');
     // модератор видит счётчик и признак скрытия
     const adm = { authorization: 'Bearer ' + TOKEN };

@@ -158,7 +158,7 @@ class ServiceStore {
         const u = this.accounts.byId(s.ownerId);
         return {
             id: s.id, ownerId: s.ownerId, ownerName: u ? u.name : s.ownerName, verified: !!(u && u.verifs && u.verifs.services),
-            created: s.created, updated: s.updated, status: this.statusOf(s), publishedAt: this._pubAt(s), expires: this._expires(s), purgeAt: this._purgeAt(s), topped: !!s.toppedAt, toppedAt: s.toppedAt || 0, variantOf: s.variantOf || null,
+            created: s.created, updated: s.updated, status: this.statusOf(s), publishedAt: this._pubAt(s), expires: this._expires(s), purgeAt: this._purgeAt(s), variantOf: s.variantOf || null,
             title: s.title, text: full ? s.text : s.text.slice(0, 140), city: s.city,
             tag: s.tag, unit: s.unit, price: s.price, thumb: s.thumb || '', thumbW: s.thumbW || '', photoCount: s.photos.length,
             place: s.place || '', coords: s.coords || null, hasMapPhoto: !!s.mapPhoto,
@@ -172,13 +172,9 @@ class ServiceStore {
 
     // Лента: свежие сверху, только карточки в ленте. owner — карточки одного человека;
     // свои снятые карточки автор видит (в «Моих публикациях»), остальные — нет
-    // Порядок ленты: 5 самых новых, затем поднятые в топ (свежее поднятие выше), затем остальные.
-    // Для «Моих публикаций» (ownerId === viewerId) — просто по времени: поднятия там не важны.
+    // Порядок ленты: новые сверху
     _order(all) {
-        const sorted = all.slice().sort((a, b) => (b.updated - a.updated) || (a.id < b.id ? -1 : 1));
-        const head = sorted.slice(0, 5), rest = sorted.slice(5);
-        const topped = rest.filter(s => s.toppedAt).sort((a, b) => (b.toppedAt - a.toppedAt) || (a.id < b.id ? -1 : 1));
-        return head.concat(topped, rest.filter(s => !s.toppedAt));
+        return all.slice().sort((a, b) => (b.updated - a.updated) || (a.id < b.id ? -1 : 1));
     }
 
     // Лента: свежие сверху, только карточки в ленте. owner — карточки одного человека;
@@ -227,20 +223,6 @@ class ServiceStore {
         return { ok: true, service: this._view(s, true, user.id), created: !prev };
     }
 
-    // «Поднять»: карточка встаёт наверх ленты без правок. Раз в 24 часа, срок в ленте не меняется.
-    // Поднятие в топ (за друга или приветственный бонус): карточка встаёт сразу после 5 самых новых.
-    async top(user, id, at) {
-        const s = typeof id === 'string' ? this.data.items[id] : null;
-        if (!s) return fail('SERVICE_NOT_FOUND');
-        if (s.ownerId !== user.id) return fail('NOT_OWNER');
-        if (this.statusOf(s) !== 'active') return fail('LISTING_ARCHIVED', { message: 'Сначала верните карточку в ленту' });
-        const prev = s.toppedAt;
-        s.toppedAt = at || this.now();
-        try { await this.file.save(this.data); }
-        catch (e) { if (prev === undefined) delete s.toppedAt; else s.toppedAt = prev; return fail('STORE_UNAVAILABLE'); }
-        return { ok: true, service: this._view(s, false, user.id) };
-    }
-
     // «Опубликовать снова»: новые 7 дней в ленте и место наверху. У карточки, которая ещё в ленте, — не чаще раза в 24 часа.
     // «Вернуть в ленту»: только для снятой карточки — новые 7 дней и место наверху. Поднятие сбрасывается.
     async republish(user, id) {
@@ -249,8 +231,8 @@ class ServiceStore {
         if (s.ownerId !== user.id) return fail('NOT_OWNER');
         if (this.statusOf(s) === 'active') return fail('SERVICE_ACTIVE', { message: 'Карточка и так в ленте' });
         const t = this.now();
-        const prev = { publishedAt: s.publishedAt, updated: s.updated, toppedAt: s.toppedAt, life: s.life };
-        s.publishedAt = t; s.updated = t; delete s.life; delete s.toppedAt;
+        const prev = { publishedAt: s.publishedAt, updated: s.updated, life: s.life };
+        s.publishedAt = t; s.updated = t; delete s.life;
         try { await this.file.save(this.data); }
         catch (e) {
             for (const k of Object.keys(prev)) { if (prev[k] === undefined) delete s[k]; else s[k] = prev[k]; }

@@ -90,6 +90,17 @@ class AccountStore {
         return '';
     }
     codeOf(id) { const u = this.data.users[id]; return u && u.code ? u.code : ''; }
+    // Поиск аккаунта по номеру (5 цифр): по нему добавляют в друзья
+    byCode(raw) {
+        const code = String(raw || '').trim();
+        if (!code) return null;
+        if (!this.byCodeMap) {
+            this.byCodeMap = new Map();
+            for (const u of Object.values(this.data.users)) if (u.code) this.byCodeMap.set(u.code, u.id);
+        }
+        const id = this.byCodeMap.get(code);
+        return id ? (this.data.users[id] || null) : null;
+    }
     async ensureCode(id) {
         const u = this.data.users[id];
         if (!u) return '';
@@ -97,6 +108,7 @@ class AccountStore {
         const code = this._freeCode();
         if (!code) return '';
         u.code = code; this.codes.add(code);
+        this.byCodeMap = null;                       // номер новый — сбрасываем поиск по номеру
         try { await this.file.save(this.data); } catch (e) { delete u.code; this.codes.delete(code); return ''; }
         return code;
     }
@@ -110,59 +122,7 @@ class AccountStore {
     // Аватарка: только id готовой картинки (av01…av35), пустая строка — без аватарки
     avatarOf(id) { const u = this.data.users[id]; return u && u.avatar ? u.avatar : ''; }
 
-    // ---------- поднятия в топ, шкала друзей и кулдаун публикаций ----------
-    // bumps: [{ level: 6, source: 'friend'|'welcome', friendId, at, used, usedAt }]
-    _bumps(u) { return Array.isArray(u.bumps) ? u.bumps : []; }
-    bumpsOf(id) {
-        const u = this.data.users[id];
-        return u ? this._bumps(u).filter(b => !b.used) : [];
-    }
-    bumpCount(id) { return this.bumpsOf(id).length; }
-    welcomeAvailable(id) {
-        const u = this.data.users[id];
-        return !!(u && this._bumps(u).some(b => b.source === 'welcome' && !b.used));
-    }
-    // Сколько друзей засчитано в текущем цикле (0…5)
-    friendScaleOf(id) {
-        const u = this.data.users[id];
-        return u ? Math.max(0, Math.min(5, Number(u.friendScale) || 0)) : 0;
-    }
-    async addBump(id, { source = 'friend', friendId = null } = {}) {
-        const u = this.data.users[id];
-        if (!u) return null;
-        const prev = Array.isArray(u.bumps) ? u.bumps.slice() : null;
-        const list = this._bumps(u).slice(-49);
-        const bump = { level: 6, source, friendId, at: this.now(), used: false };
-        list.push(bump);
-        u.bumps = list;
-        try { await this.file.save(this.data); }
-        catch (e) { if (prev === null) delete u.bumps; else u.bumps = prev; return null; }
-        return bump;
-    }
-    // Тратим одно непотраченное: помечаем used (запись остаётся для истории)
-    async spendBump(id) {
-        const u = this.data.users[id];
-        if (!u) return null;
-        const list = this._bumps(u);
-        const i = list.findIndex(b => !b.used);
-        if (i < 0) return null;
-        const prev = list.map(b => ({ ...b }));
-        list[i] = { ...list[i], used: true, usedAt: this.now() };
-        try { await this.file.save(this.data); }
-        catch (e) { u.bumps = prev; return null; }
-        return list[i];
-    }
-    async setFriendScale(id, n) {
-        const u = this.data.users[id];
-        if (!u) return false;
-        const prev = u.friendScale;
-        const v = Math.max(0, Math.min(5, Math.round(Number(n) || 0)));
-        if (prev === v) return true;
-        u.friendScale = v;
-        try { await this.file.save(this.data); }
-        catch (e) { if (prev === undefined) delete u.friendScale; else u.friendScale = prev; return false; }
-        return true;
-    }
+    // ---------- кулдаун публикаций ----------
     // Когда человек последний раз публиковал новую карточку (кулдаун 2 ч общий на все разделы)
     lastPublishedAt(id) { const u = this.data.users[id]; return u && u.lastPublishedAt ? u.lastPublishedAt : 0; }
     async markPublished(id, at) {
@@ -266,9 +226,7 @@ class AccountStore {
 
         const recoveryCode = newRecoveryCode();
         const user = {
-            id: 'u_' + crypto.randomBytes(8).toString('hex'), name: n.value, key, salt, hash, createdAt: this.now(), recovery: mkRecovery(recoveryCode),
-            // приветственный бонус: одно поднятие в топ, одноразово и только новым аккаунтам
-            friendScale: 0, bumps: [{ level: 6, source: 'welcome', friendId: null, at: this.now(), used: false }]
+            id: 'u_' + crypto.randomBytes(8).toString('hex'), name: n.value, key, salt, hash, createdAt: this.now(), recovery: mkRecovery(recoveryCode)
         };
         const code = this._freeCode();
         if (code) { user.code = code; this.codes.add(code); }

@@ -36,9 +36,10 @@ function cleanAd(ad) {
 }
 
 class GroupStore {
-    constructor({ dataDir, accounts, limits, media = null, requests = null, now = Date.now, logger = console, fsImpl }) {
+    constructor({ dataDir, accounts, limits, media = null, requests = null, friends = null, now = Date.now, logger = console, fsImpl }) {
         this.media = media;
         this.requests = requests;      // для карточек запросов в группе: данные берём из самого запроса, а не от клиента
+        this.friends = friends;        // в группу можно пригласить только друга
         this.file = new JsonFile({ file: path.join(dataDir, 'groups.json'), fsImpl });
         this.accounts = accounts;
         this.limits = limits;
@@ -232,13 +233,24 @@ class GroupStore {
     }
 
     // Добавить зарегистрированного человека по имени
-    async invite(user, id, rawName) {
+    // Пригласить в группу можно только друга: по id из списка друзей или по имени
+    async invite(user, id, rawTarget) {
         const g = this._get(user, id);
         if (!g) return fail('NO_GROUP');
-        const n = normalizeName(rawName, this.limits);
-        if (!n.ok) return fail('USER_NOT_FOUND');
-        const target = this.accounts.findByKey(nameKey(n.value));
+        let target = null;
+        if (rawTarget && typeof rawTarget === 'object' && rawTarget.friendId) {
+            target = this.accounts.byId(String(rawTarget.friendId));
+        } else if (typeof rawTarget === 'string' && rawTarget) {
+            target = this.accounts.byId(rawTarget);
+            if (!target) {
+                const n = normalizeName(rawTarget, this.limits);
+                if (n.ok) target = this.accounts.findByKey(nameKey(n.value));
+            }
+        }
         if (!target) return fail('USER_NOT_FOUND');
+        if (!this.friends || !this.friends.areFriends(user.id, target.id)) {
+            return fail('NOT_FRIENDS', { message: 'Пригласить в группу можно только друга' });
+        }
         return this._addMember(g, target);
     }
 

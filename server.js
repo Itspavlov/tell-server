@@ -25,7 +25,6 @@ const { Inbox } = require('./src/inbox');
 const { FavoriteStore } = require('./src/favorites');
 const { ReviewStore } = require('./src/reviews');
 const { ServiceStore } = require('./src/services');
-const { DvizStore } = require('./src/dviz');
 const { AfishaStore } = require('./src/afisha');
 const { SiteStore } = require('./src/site');
 const { StatsStore } = require('./src/stats');
@@ -33,6 +32,9 @@ const { SearchStore } = require('./src/searches');
 const { WeatherStore } = require('./src/weather');
 const { Geocoder } = require('./src/geocode');
 const { InviteStore } = require('./src/invites');
+const { FriendStore } = require('./src/friends');
+const { LeadStore } = require('./src/leads');
+const { createLimits } = require('./src/limits');
 const { ReportStore } = require('./src/reports');
 const { VerifyStore } = require('./src/verify');
 const { PhotoStore } = require('./src/photos');
@@ -57,7 +59,9 @@ async function start(env = process.env, logger = console) {
     await media.init();
     const dms = new DmStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, media, logger });
     await dms.init();
-    const groups = new GroupStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, media, logger });
+    const friends = new FriendStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger });
+    await friends.init();
+    const groups = new GroupStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, media, friends, logger });
     await groups.init();
     const adReacts = new AdReactions({ dataDir: cfg.dataDir, logger });
     await adReacts.init();
@@ -81,8 +85,6 @@ async function start(env = process.env, logger = console) {
     listings.reviews = reviews;
     const services = new ServiceStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger, photos });
     await services.init();
-    const dviz = new DvizStore({ dataDir: cfg.dataDir, accounts, services, logger });
-    await dviz.init();
     const afisha = new AfishaStore({ dataDir: cfg.dataDir, logger });
     await afisha.init();
     const site = new SiteStore({ dataDir: cfg.dataDir, logger });
@@ -95,6 +97,9 @@ async function start(env = process.env, logger = console) {
     await weather.init();
     const invites = new InviteStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger });
     await invites.init();
+    const limitsApi = createLimits({ accounts, logger });
+    const leads = new LeadStore({ dataDir: cfg.dataDir, accounts, friends, logger });
+    await leads.init();
 
     const reports = new ReportStore({ dataDir: cfg.dataDir, logger, hideAt: cfg.reportHideAt });
     await reports.init();
@@ -145,11 +150,14 @@ async function start(env = process.env, logger = console) {
     const gameSweeper = setInterval(() => game.sweep(), 5 * 60 * 1000);
     gameSweeper.unref();
 
-    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, dviz, afisha, site, stats, searches, media, dms, weather, invites, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
+    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits: limitsApi, friends, leads, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
     server.on('request', app);
 
     const sweeper = setInterval(() => Object.values(limiters).forEach(l => l.sweep()), 60_000);
     sweeper.unref();
+    // «Поделиться клиентом»: предложения живут сутки, просроченные помечаем каждые 10 минут
+    const leadSweeper = setInterval(() => leads.expire().catch(() => {}), 10 * 60 * 1000);
+    leadSweeper.unref();
     const mediaSweeper = setInterval(() => media.sweep().catch(() => {}), 6 * 3600 * 1000);
     mediaSweeper.unref();
     const inviteSweeper = setInterval(() => invites.sweep(), 6 * 3600 * 1000);

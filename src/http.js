@@ -11,9 +11,9 @@ const { fail } = require('./validate');
 const { nameKey } = require('./accounts');
 const { cleanFilter, matches: matchesFilter } = require('./searches');
 const { findDupe } = require('./dupes');
-const { MAX_CARDS, COOLDOWN_MS } = require('./invites');
+const { MAX_CARDS, COOLDOWN_MS } = require('./limits');
 
-function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
+function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, leads = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
     const ipOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
 
     function limited(res, r) {
@@ -169,7 +169,6 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
                 requests && requests.renameOwner(u.id, name),
                 reviews && reviews.renameAuthor(u.id, name),
                 services && services.renameOwner(u.id, name),
-                dviz && dviz.renameOwner(u.id, name),
                 store && store.renameUser(r.oldName, name)
             ].filter(Boolean));
             // открытые сессии этого человека получают новое имя сразу
@@ -514,7 +513,6 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             const steps = [
                 ['listings', () => listings && listings.eraseUser(u.id)],
                 ['requests', () => requests && requests.eraseUser(u.id)],
-                ['dviz', () => dviz && dviz.eraseUser(u.id)],
                 ['services', () => services && services.eraseUser(u.id)],
                 ['reviews', () => reviews && reviews.eraseUser(u.id)],
                 ['favorites', () => favorites && favorites.eraseUser(u.id)],
@@ -522,6 +520,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
                 ['inbox', () => inbox && inbox.eraseUser(u.id)],
                 ['push', () => pushStore && pushStore.eraseUser(u.id)],
                 ['invites', () => invites && invites.eraseUser(u.id)],
+                ['friends', () => friends && friends.eraseUser(u.id)],
+                ['leads', () => leads && leads.eraseUser(u.id)],
                 ['media', () => media && media.eraseUser(u.id)],
                 ['dms', () => dms && dms.eraseUser(u)],
                 ['groups', () => groups && groups.eraseUser(u.id)],
@@ -666,7 +666,6 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const ownerOf = (ownerId, ownerName, title) => ({ ownerId: ownerId || '', ownerName: ownerName || '', title: title || '' });
         if (kind === 'listing') { const l = listings && listings.rawById(id); return l ? ownerOf(l.ownerId, l.ownerName, l.ad && l.ad.title) : null; }
         if (kind === 'request') { const r = requests && requests.data.requests[id]; return r ? ownerOf(r.ownerId, r.ownerName, r.title || r.text) : null; }
-        if (kind === 'dviz') { const e = dviz && dviz.data.items[id]; return e ? ownerOf(e.ownerId, e.ownerName, e.title) : null; }
         if (kind === 'service') { const s = services && services.data.items[id]; return s ? ownerOf(s.ownerId, s.ownerName, s.title) : null; }
         if (kind === 'review') { const r = reviews && reviews.get(id); return r ? ownerOf(r.authorId, r.authorName, r.text) : null; }
         if (kind === 'user') { const x = accounts && accounts.byId(id); return x ? ownerOf(x.id, x.name, x.name) : null; }
@@ -772,9 +771,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
                 if (rep.kind === 'listing' && listings) { r = await listings.removeAny(rep.targetId); if (r.ok) { if (reviews) await reviews.dropListing(rep.targetId); io.emit('listing-changed', { id: rep.targetId, removed: true }); } }
                 else if (rep.kind === 'request' && requests) { rq0 = requests.data.requests[rep.targetId]; const before = photosOf(rep.targetId); r = await requests.removeAny(rep.targetId); if (r.ok) { dropPhotos(before); io.emit('request-changed', { id: rep.targetId }); } }
                 else if (rep.kind === 'service' && services) r = await services.remove(null, rep.targetId, { admin: true });
-                else if (rep.kind === 'dviz' && dviz) r = await dviz.remove(null, rep.targetId, { admin: true });
-                if (!r.ok && r.code !== 'LISTING_NOT_FOUND' && r.code !== 'REQUEST_NOT_FOUND' && r.code !== 'SERVICE_NOT_FOUND' && r.code !== 'DVIZ_NOT_FOUND') { await telegram.answer(cq.id, 'Не удалось удалить'); return; }
-                if (notifier && rep.ownerId) notifier.notify([rep.ownerId], { kind: 'listing', title: 'Публикация удалена', body: 'Модератор удалил вашу публикацию «' + String(rep.title || '').slice(0, 60) + '» по жалобам', open: rep.kind === 'listing' ? 'pubs:housing:ads' : rep.kind === 'service' ? 'pubs:services' : rep.kind === 'dviz' ? 'pubs:dviz' : pubsOpen(rq0 && rq0.section, rq0 && rq0.kind), tag: 'tg-del-' + rep.targetId });
+                if (notifier && rep.ownerId) notifier.notify([rep.ownerId], { kind: 'listing', title: 'Публикация удалена', body: 'Модератор удалил вашу публикацию «' + String(rep.title || '').slice(0, 60) + '» по жалобам', open: rep.kind === 'listing' ? 'pubs:housing:ads' : rep.kind === 'service' ? 'pubs:services' : pubsOpen(rq0 && rq0.section, rq0 && rq0.kind), tag: 'tg-del-' + rep.targetId });
                 await closeAll('удалено (Telegram)'); note = '🗑 Удалено';
             } else if (act === 'ban') {
                 const u = rep.ownerId && accounts ? accounts.byId(rep.ownerId) : null;
@@ -828,7 +825,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
 
     // В режиме поддержки закрыто всё личное: переписка, уведомления, push, медиа, данные аккаунта.
     // Разрешено смотреть и править объявления, услуги и запросы.
-    const SUPPORT_OK = /^\/(auth\/(me|logout)|profile|my\/stats|weather|favorites|searches|listings|services|dviz|requests|reviews)(\/|$)/;
+    const SUPPORT_OK = /^\/(auth\/(me|logout)|profile|my\/stats|weather|favorites|searches|listings|services|requests|reviews)(\/|$)/;
     const SUPPORT_DENY = /^\/requests\/(matching|[^/]+\/(offers|matches))(\/|$)/;
     async function supportGuard(req, res, next) {
         const t = bearer(req);
@@ -873,12 +870,12 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             message: `У вас ${n} объявлений. Удалите одно или объедините варианты`
         });
     }
-    // Перед новой карточкой: кулдаун и 20 всего. Для правки, republish и поднятия не вызывается.
+    // Перед новой карточкой: кулдаун и 20 всего. Для правки, republish и прочего не вызывается.
     function publishCheck(res, user) {
-        if (!invites) return true;
-        const cd = invites.cooldown(user.id);
+        if (!limits) return true;
+        const cd = limits.cooldown(user.id);
         if (cd.waitMs > 0) { cooldownBlock(res, cd.waitMs); return false; }
-        const n = invites.countCards(user.id, { listings, requests, services });
+        const n = limits.countCards(user.id, { listings, requests, services });
         if (n >= MAX_CARDS) { tooManyBlock(res, n); return false; }
         return true;
     }
@@ -918,21 +915,135 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         }
         return { variantOf: d.variant ? d.variant.card.id : null };
     }
-    // Друг опубликовал первую карточку: тому, кто пригласил, растёт шкала друзей (5 → поднятие в топ)
-    async function afterPublish(user) {
-        if (!invites) return;
-        try {
-            const q = await invites.qualify(user.id);
-            if (q && q.bump && notifier) notifier.notify([q.inviterId], { kind: 'invite', title: 'Поднятие в топ!', body: user.name + ': засчитан друг — у вас новое поднятие в топ', open: 'profile', tag: 'inv-' + user.id });
-        } catch (e) { logger.warn?.(`invites qualify: ${e && e.message}`); }
+    // ---------- друзья ----------
+    // Список друзей, заявки, номер аккаунта (по нему добавляют) и код ссылки для приглашения
+    async function friendsMe(req, res) {
+        if (!friends) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const code = accounts.ensureCode ? await accounts.ensureCode(user.id) : '';
+        const inviteCode = invites ? await invites.ensureCode(user.id) : '';
+        const list = friends.list(user.id);
+        const lim = limits ? limits.state(user.id, { listings, requests, services }) : {};
+        const invited = invites ? invites.invitedCount(user.id) : 0;
+        res.json({ ok: true, code, inviteCode, invited, ...list, ...lim });
     }
 
-    async function invitesMe(req, res) {
-        if (!invites) return res.status(404).json({ error: 'Not found' });
+    // Добавить друга: по id аккаунта или по 5-значному номеру из профиля
+    async function friendsRequest(req, res) {
+        if (!friends) return res.status(404).json({ error: 'Not found' });
         const user = needUser(req, res); if (!user) return;
-        const code = await invites.ensureCode(user.id);
-        if (!code) return res.status(503).json({ ok: false, code: 'STORE_UNAVAILABLE', message: 'Попробуйте позже' });
-        res.json({ ok: true, code, friends: invites.friendsOf(user.id), ...invites.state(user.id, { listings, requests, services }) });
+        const rl = limiters.friendWrite ? limiters.friendWrite.hit(user.id) : { ok: true };
+        if (!rl.ok) return limited(res, rl);
+        const b = req.body && typeof req.body === 'object' ? req.body : {};
+        let toId = typeof b.id === 'string' && b.id ? b.id : '';
+        if (!toId && typeof b.code === 'string') {
+            const code = b.code.trim();
+            if (!/^\d{5}$/.test(code)) return res.status(400).json(fail('USER_NOT_FOUND', { message: 'Номер аккаунта — пять цифр' }));
+            const target = accounts.byCode ? accounts.byCode(code) : null;
+            toId = target ? target.id : '';
+        }
+        if (!toId) return res.status(404).json(fail('USER_NOT_FOUND', { message: 'Такого номера нет. Проверьте номер в профиле' }));
+        const r = await friends.request(user.id, toId);
+        if (!r.ok) return res.status(400).json(r);
+        if (notifier) {
+            if (r.status === 'pending' && !r.already) {
+                notifier.notify([toId], { kind: 'friend', title: 'Заявка в друзья', body: user.name + ' хочет добавить вас в друзья', open: 'friends', tag: 'friend-' + r.requestId });
+            } else if (r.status === 'accepted' && !r.already) {
+                notifier.notify([toId], { kind: 'friend', title: 'Теперь вы друзья', body: user.name + ' принял(а) заявку — теперь вы друзья', open: 'friends', tag: 'fr-ok-' + r.requestId });
+            }
+        }
+        res.json({ ok: true, status: r.status, requestId: r.requestId, peer: r.peer, list: friends.list(user.id) });
+    }
+
+    async function friendsAccept(req, res) {
+        if (!friends) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const id = String(req.params.id || '');
+        const r = await friends.accept(user.id, id);
+        if (!r.ok) return res.status(r.code === 'REQUEST_NOT_FOUND' ? 404 : 400).json(r);
+        if (notifier && r.peer) notifier.notify([r.peer.id], { kind: 'friend', title: 'Заявка принята', body: user.name + ' принял(а) вашу заявку — теперь вы друзья', open: 'friends', tag: 'fr-ok-' + id });
+        res.json({ ok: true, peer: r.peer, list: friends.list(user.id) });
+    }
+
+    async function friendsDecline(req, res) {
+        if (!friends) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const r = await friends.decline(user.id, String(req.params.id || ''));
+        if (!r.ok) return res.status(r.code === 'REQUEST_NOT_FOUND' ? 404 : 400).json(r);
+        res.json({ ok: true, list: friends.list(user.id) });
+    }
+
+    async function friendRemove(req, res) {
+        if (!friends) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const r = await friends.remove(user.id, String(req.params.id || ''));
+        if (!r.ok) return res.status(r.code === 'NOT_FRIENDS' ? 404 : 400).json(r);
+        res.json({ ok: true, list: friends.list(user.id) });
+    }
+
+    // ---------- «поделиться клиентом» ----------
+    // Карточка от B по данным клиента: жильё → запрос (seek), остальные разделы → предложение (offer)
+    async function leadToCard(userId, lead) {
+        const u = accounts.byId(userId);
+        if (!u) return { ok: false, code: 'USER_NOT_FOUND' };
+        if (!requests) return { ok: false, code: 'STORE_UNAVAILABLE' };
+        const section = ['housing', 'work', 'trips', 'services'].includes(lead.section) ? lead.section : 'services';
+        const parts = [];
+        if (section === 'housing') parts.push(lead.title);      // у жилья заголовка нет — текст уходит в описание
+        if (lead.text) parts.push(lead.text);
+        if (lead.dates) parts.push('Даты: ' + lead.dates);
+        if (lead.contact) parts.push('Контакт: ' + lead.contact);
+        const r = await requests.create(u, {
+            section,
+            kind: section === 'housing' ? 'seek' : 'offer',
+            title: lead.title,
+            city: lead.city || '',
+            dateFrom: lead.dateFrom || '', dateTo: lead.dateTo || '',
+            guests: lead.guests || undefined,
+            budget: lead.budget || undefined,
+            text: parts.join(' · ')
+        });
+        if (!r.ok) return { ok: false, code: r.code, message: r.message };
+        return { ok: true, cardId: r.request ? r.request.id : '' };
+    }
+
+    async function leadsList(req, res) {
+        if (!leads) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        res.json({ ok: true, ...leads.list(user.id) });
+    }
+
+    // A предлагает клиента другу B
+    async function leadOffer(req, res) {
+        if (!leads) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const rl = limiters.leadWrite ? limiters.leadWrite.hit(user.id) : { ok: true };
+        if (!rl.ok) return limited(res, rl);
+        const b = req.body && typeof req.body === 'object' ? req.body : {};
+        const toId = typeof b.toId === 'string' ? b.toId : '';
+        const r = await leads.offer(user.id, toId, b);
+        if (!r.ok) return res.status(r.code === 'NOT_FRIENDS' || r.code === 'USER_NOT_FOUND' ? 403 : r.code === 'LEAD_DUPLICATE' ? 409 : 400).json(r);
+        if (notifier) notifier.notify([toId], { kind: 'lead', title: 'Вам предложили клиента', body: user.name + ': ' + r.lead.title + (r.lead.dates ? ' · ' + r.lead.dates : ''), open: 'leads', tag: 'lead-' + r.lead.id });
+        res.json({ ok: true, lead: r.lead });
+    }
+
+    // B берёт клиента: создаётся карточка от B
+    async function leadAccept(req, res) {
+        if (!leads) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const r = await leads.accept(user.id, String(req.params.id || ''), leadToCard);
+        if (!r.ok) return res.status(r.code === 'LEAD_NOT_FOUND' ? 404 : r.code === 'LEAD_EXPIRED' || r.code === 'LEAD_NOT_AVAILABLE' ? 409 : 400).json(r);
+        if (notifier && r.lead && r.lead.from) notifier.notify([r.lead.from.id], { kind: 'lead', title: 'Клиента взяли в работу', body: user.name + ' взял(а) клиента: ' + r.lead.title, open: 'leads', tag: 'lead-ok-' + r.lead.id });
+        res.json({ ok: true, lead: r.lead, cardId: r.cardId });
+    }
+
+    async function leadDecline(req, res) {
+        if (!leads) return res.status(404).json({ error: 'Not found' });
+        const user = needUser(req, res); if (!user) return;
+        const r = await leads.decline(user.id, String(req.params.id || ''));
+        if (!r.ok) return res.status(r.code === 'LEAD_NOT_FOUND' ? 404 : 409).json(r);
+        if (notifier && r.lead && r.lead.from) notifier.notify([r.lead.from.id], { kind: 'lead', title: 'Клиента не взяли', body: user.name + ' отказался(-ась): ' + r.lead.title, open: 'leads', tag: 'lead-no-' + r.lead.id });
+        res.json({ ok: true, lead: r.lead });
     }
 
     // ---------- объявления ----------
@@ -952,6 +1063,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (!user) res.status(401).json({ ok: false, code: 'AUTH_REQUIRED', message: 'Нужно войти в аккаунт' });
         return user || null;
     };
+    // Кто смотрит: id вошедшего или null (гость)
+    const viewerOf = (req) => { const t = bearer(req); const u = t && accounts ? accounts.authenticate(t) : null; return u ? u.id : null; };
 
     // Аватарка и «в сети» владельца для карточек: online — открыто приложение, seen — когда последний раз был
     function withOwner(list) {
@@ -1046,7 +1159,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const payload = verdict.variantOf ? { ...body, variantOf: verdict.variantOf } : body;
         const r = await requests.create(user, payload);
         if (!r.ok) return requestFail(res, r);
-        if (invites) { await invites.markPublished(user.id); await invites.flush(); await afterPublish(user); }
+        if (limits) { await limits.markPublished(user.id); }
         // Непроверенный автор: любая карточка ждёт модератора, кроме «ищу» (ищу жильё, работу, поездку: это люди, а не объявления)
         const rsec = sectionOf(body.section);
         const held = r.request.kind !== 'seek' ? await holdForReview('request', r.request.id, user, { title: r.request.title || r.request.text, price: r.request.budget ? r.request.budget + ' ₽' : '', text: r.request.text, section: rsec, offer: r.request.kind === 'offer' }) : false;
@@ -1175,57 +1288,6 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({ ok: true, request: r.request });
     }
 
-    // Карточки «Работы», «Поездок», «Развлечений»: «Поднять» (раз в 24 часа) и «Опубликовать снова» (новые 7 дней)
-    // ---------- поднятие в топ (за друга или приветственный бонус) ----------
-    // Общее для жилья, карточек и развлечений: тратим одно поднятие и ставим карточку сразу после 5 новых.
-    async function doTop(user, id, kind, res) {
-        if (!invites) return res.status(404).json({ error: 'Not found' });
-        if (invites.accounts.bumpCount(user.id) <= 0) {
-            return res.status(409).json({ ok: false, code: 'NO_BUMPS', message: 'Поднятий нет. Пригласите друзей: 5 друзей — одно поднятие в топ' });
-        }
-        const call = {
-            listing: listings && (() => listings.top(user, id)),
-            request: requests && (() => requests.top(user, id)),
-            service: services && (() => services.top(user, id))
-        }[kind];
-        if (!call) return res.status(400).json({ ok: false, code: 'BAD_REQUEST' });
-        const r = await call();
-        if (!r.ok) {
-            const code = r.code === 'LISTING_NOT_FOUND' || r.code === 'REQUEST_NOT_FOUND' || r.code === 'SERVICE_NOT_FOUND' ? 404
-                : (r.code === 'LISTING_ARCHIVED' || r.code === 'REQUEST_CLOSED' || r.code === 'NOT_OWNER') ? 409 : 400;
-            return res.status(code).json({ ok: false, code: r.code, message: r.message || 'Не удалось поднять' });
-        }
-        const spent = await invites.spendBump(user.id);
-        const b = spent && spent.spent ? spent.spent : null;
-        await invites.auditTop(user.id, id, b ? b.source : 'friend', b ? b.friendId : null);
-        const key = kind === 'listing' ? 'listing' : kind === 'request' ? 'request' : 'service';
-        io.emit(kind === 'request' ? 'request-changed' : 'listing-changed', { id });
-        res.json({
-            ok: true, [key]: r[key], granted: !!(spent && spent.granted),
-            state: invites.state(user.id, { listings, requests, services })
-        });
-    }
-    async function requestTop(req, res) {
-        if (!requests) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.requestWrite.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        await doTop(user, req.params.id, 'request', res);
-    }
-    async function serviceTop(req, res) {
-        if (!services) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.serviceWrite.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        await doTop(user, req.params.id, 'service', res);
-    }
-    async function listingTop(req, res) {
-        if (!listings) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.listingSave.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        await doTop(user, req.params.id, 'listing', res);
-    }
     async function requestRepublish(req, res) {
         if (!requests) return res.status(404).json({ error: 'Not found' });
         const user = needUser(req, res); if (!user) return;
@@ -1381,7 +1443,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const payload = verdict.variantOf ? { ...req.body, variantOf: verdict.variantOf } : req.body;
         const r = await listings.save(user, payload);
         if (!r.ok) return listingFail(res, r);
-        if (invites && r.created) { await invites.markPublished(user.id); await invites.flush(); await afterPublish(user); }
+        if (limits && r.created) { await limits.markPublished(user.id); }
         // первая карточка нового автора ждёт одобрения модератора (в Telegram)
         const held = r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }) : false;
         io.emit('listing-changed', { id: r.listing.id });
@@ -1676,7 +1738,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const payload = verdict.variantOf ? { ...b, variantOf: verdict.variantOf } : b;
         const r = await services.save(user, payload);
         if (!r.ok) return serviceFail(res, r);
-        if (invites && r.created) { await invites.markPublished(user.id); await invites.flush(); await afterPublish(user); }
+        if (limits && r.created) { await limits.markPublished(user.id); }
         const held = r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }) : false;
         res.json({ ok: true, service: r.service, created: r.created, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
     }
@@ -1703,12 +1765,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({ ok: true });
     }
 
-    // ---------- «Курортный движ» ----------
-    const dvizFail = (res, r) => res.status(
-        r.code === 'DVIZ_NOT_FOUND' || r.code === 'SERVICE_NOT_FOUND' ? 404 : r.code === 'NOT_OWNER' ? 403 : r.code === 'STORE_UNAVAILABLE' || r.code === 'LISTINGS_FULL' ? 503 :
-        r.code === 'DVIZ_FULL' || r.code === 'DVIZ_OWN' || r.code === 'TOO_MANY_DVIZ' ? 409 : 400
-    ).json({ ok: false, code: r.code, message: r.message });
-    const viewerOf = (req) => { const t = bearer(req); const u = t && accounts ? accounts.authenticate(t) : null; return u ? u.id : null; };
+
 
     // ---------- афиша (главная: «Чем заняться сегодня?») ----------
     const afishaFail = (res, r) => res.status(
@@ -1889,7 +1946,6 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (io && typeof io.emit === 'function') io.emit('dviz-changed', { id: req.params.id, removed: true });
         res.json({ ok: true });
     }
-
     // Все объявления хозяина, включая снятые с ленты («Мои публикации»)
     function listingsMine(req, res) {
         if (!listings) return res.status(404).json({ error: 'Not found' });
@@ -2009,15 +2065,15 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, invitesMe, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminDviz, adminDvizDelete, dvizList, dvizGet, dvizCreate, dvizDelete, dvizComment, dvizCommentDelete, dvizJoin, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceTop, serviceRepublish, serviceDelete, requestTop, requestRepublish, listingTop, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, friendsMe, friendsRequest, friendsAccept, friendsDecline, friendRemove, leadsList, leadOffer, leadAccept, leadDecline, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceRepublish, serviceDelete, requestRepublish, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
-function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, dviz = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push, pushStore, notifier, logger }) {
+function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, leads = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push, pushStore, notifier, logger }) {
     const app = express();
     if (cfg.trustProxy) app.set('trust proxy', 1);
     app.disable('x-powered-by');
 
-    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, dviz, afisha, site, stats, searches, media, dms, weather, invites, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
+    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits, friends, leads, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
     app.use(cors({
         origin: (origin, cb) => cb(null, !origin || isOriginAllowed(origin, cfg)),
         methods: ['GET', 'POST', 'DELETE'],
@@ -2061,8 +2117,6 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.get('/api/admin/services', h.adminServices);
     app.delete('/api/admin/services/:id', h.adminServiceDelete);
     app.post('/api/admin/impersonate', h.adminImpersonate);
-    app.get('/api/admin/dviz', h.adminDviz);
-    app.delete('/api/admin/dviz/:id', h.adminDvizDelete);
     app.get('/api/admin/requests', h.adminRequests);
     app.delete('/api/admin/requests/:id', h.adminDeleteRequest);
     app.get('/api/admin/audit', h.adminAudit);
@@ -2119,7 +2173,18 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.get('/api/listings', h.listingsList);
     app.get('/api/listings/map', h.listingsMap);
     app.get('/api/listings/mine', h.listingsMine);
-    app.get('/api/invites/me', h.invitesMe);
+    // Друзья: список, заявки, удаление (номер аккаунта и кулдаун публикаций — в том же ответе)
+    app.get('/api/friends', h.friendsMe);
+    app.post('/api/friends/request', express.json({ limit: '2kb' }), h.friendsRequest);
+    app.post('/api/friends/:id/accept', express.json({ limit: '1kb' }), h.friendsAccept);
+    app.post('/api/friends/:id/decline', express.json({ limit: '1kb' }), h.friendsDecline);
+    app.delete('/api/friends/:id', h.friendRemove);
+    app.get('/api/invites/me', h.friendsMe);                     // старый адрес — для совместимости
+    // «Поделиться клиентом»
+    app.get('/api/leads', h.leadsList);
+    app.post('/api/leads', express.json({ limit: '8kb' }), h.leadOffer);
+    app.post('/api/leads/:id/accept', express.json({ limit: '1kb' }), h.leadAccept);
+    app.post('/api/leads/:id/decline', express.json({ limit: '1kb' }), h.leadDecline);
     app.get('/api/listings/:id', h.listingGet);
     app.get('/api/listings/:id/reviews', h.reviewsList);
     app.post('/api/listings/:id/reviews', express.json({ limit: '4kb' }), h.reviewSave);
@@ -2128,21 +2193,12 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/listings', express.json({ limit: '10mb' }), h.listingSave);
     app.post('/api/listings/:id/busy', express.json({ limit: '20kb' }), h.listingBusy);
     app.post('/api/listings/:id/republish', express.json({ limit: '1kb' }), h.listingRepublish);
-    app.post('/api/listings/:id/top', express.json({ limit: '1kb' }), h.listingTop);
     app.post('/api/listings/:id/confirm', express.json({ limit: '1kb' }), h.listingConfirm);
     app.post('/api/listings/:id/auto', express.json({ limit: '1kb' }), h.listingAuto);
-    app.get('/api/dviz', h.dvizList);
-    app.get('/api/dviz/:id', h.dvizGet);
-    app.post('/api/dviz', express.json({ limit: '3mb' }), h.dvizCreate);
-    app.delete('/api/dviz/:id', h.dvizDelete);
-    app.post('/api/dviz/:id/comments', express.json({ limit: '4kb' }), h.dvizComment);
-    app.delete('/api/dviz/:id/comments/:cid', h.dvizCommentDelete);
-    app.post('/api/dviz/:id/join', express.json({ limit: '1kb' }), h.dvizJoin);
     app.get('/api/services', h.servicesList);
     app.get('/api/services/:id', h.serviceGet);
     app.post('/api/services', express.json({ limit: '3mb' }), h.serviceSave);
     app.post('/api/services/:id/republish', express.json({ limit: '1kb' }), h.serviceRepublish);
-    app.post('/api/services/:id/top', express.json({ limit: '1kb' }), h.serviceTop);
     app.delete('/api/services/:id', h.serviceDelete);
     app.delete('/api/listings/:id', h.listingDelete);
     app.get('/api/notifications', h.inboxList);
@@ -2159,7 +2215,6 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/requests', express.json({ limit: '8kb' }), h.requestCreate);
     app.post('/api/requests/:id/notify', express.json({ limit: '1kb' }), h.requestNotify);
     app.post('/api/requests/:id/republish', express.json({ limit: '1kb' }), h.requestRepublish);
-    app.post('/api/requests/:id/top', express.json({ limit: '1kb' }), h.requestTop);
     app.post('/api/requests/:id/status', express.json({ limit: '2kb' }), h.requestStatus);
     app.post('/api/requests/:id', express.json({ limit: '8kb' }), h.requestEdit);
     app.delete('/api/requests/:id', h.requestDelete);

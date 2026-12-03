@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { AccountStore, nameKey } = require('../src/accounts');
 const { DmStore } = require('../src/dm');
 const { GroupStore, AdReactions } = require('../src/groups');
+const { FriendStore } = require('../src/friends');
 const { createSocketLayer } = require('../src/sockets');
 const { PushStore, createPushSender, cleanSubscription } = require('../src/push');
 const { createNotifier } = require('../src/notify');
@@ -28,7 +29,8 @@ async function setup() {
     const cfg = makeCfg();
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
     const dms = new DmStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await dms.init();
-    const groups = new GroupStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await groups.init();
+    const friends = new FriendStore({ dataDir: cfg.dataDir, accounts, logger: silent }); await friends.init();
+    const groups = new GroupStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, friends, logger: silent }); await groups.init();
     const adReacts = new AdReactions({ dataDir: cfg.dataDir, logger: silent }); await adReacts.init();
     const pushStore = new PushStore({ dataDir: cfg.dataDir, logger: silent }); await pushStore.init();
     const lib = fakeLib();
@@ -40,7 +42,15 @@ async function setup() {
     let n = 0;
     const layer = createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, limiters: lim, notifier, logger: silent, newId: () => 'msg_' + (++n) });
     const connect = (token) => { const s = makeSocket({}); s.handshake.auth = token ? { token } : {}; layer.onConnection(s); return s; };
-    const user = async (name) => { const r = await accounts.register(name, PW); return { token: r.token, id: r.user.id, sock: connect(r.token) }; };
+    const created = [];
+    // в группах приглашать можно только друзей — пользователи одного теста сразу дружат
+    const user = async (name) => {
+        const r = await accounts.register(name, PW);
+        const u = { token: r.token, id: r.user.id, sock: connect(r.token) };
+        for (const p of created) { const q = await friends.request(p.id, u.id); if (q.ok && q.status === 'pending') await friends.accept(u.id, q.requestId); }
+        created.push(u);
+        return u;
+    };
     const pings = () => io.emitted.filter(e => e.ev === 'notify');
     return { cfg, accounts, dms, groups, pushStore, push, lib, store, io, notifier, lim, connect, user, pings };
 }

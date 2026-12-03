@@ -6,7 +6,7 @@ const { ListingStore } = require('../src/listings');
 const { RequestStore } = require('../src/requests');
 const { createHandlers } = require('../src/http');
 const { createAdmin } = require('../src/admin');
-const { InviteStore } = require('../src/invites');
+const { createLimits } = require('../src/limits');
 const { makeCfg, makeStore, makeIo, limiters, silent, PNG } = require('./helpers');
 const { COOLDOWN_MS } = require('../src/invites');
 
@@ -19,11 +19,11 @@ async function setup() {
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
     const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, now, logger: silent }); await listings.init();
     const requests = new RequestStore({ dataDir: cfg.dataDir, limits: cfg.limits, now, logger: silent }); await requests.init();
-    const invites = new InviteStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, now, logger: silent }); await invites.init();
+    const limits = createLimits({ accounts, now, logger: silent });
     const store = await makeStore(cfg);
     const io = makeIo();
     const admin = createAdmin({ token: '', dataDir: cfg.dataDir, logger: silent });
-    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, invites, limiters: limiters(cfg), io, logger: silent });
+    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, limits, limiters: limiters(cfg), io, logger: silent });
     const reg = async (n, verified) => { const u = await accounts.register(n, PW); if (verified) await accounts.setVerified(nameKey(n), true); return { ...accounts.authenticate(u.token), token: u.token }; };
     return { cfg, clock, accounts, listings, requests, store, io, h, reg };
 }

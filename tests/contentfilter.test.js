@@ -9,6 +9,7 @@ const { createAdmin } = require('../src/admin');
 const { ServiceStore } = require('../src/services');
 const { AccountStore } = require('../src/accounts');
 const { InviteStore } = require('../src/invites');
+const { createLimits } = require('../src/limits');
 const { makeCfg, makeStore, makeIo, limiters, silent } = require('./helpers');
 
 const res = () => { const r = { code: 200, body: null, headers: {} }; r.status = c => { r.code = c; return r; }; r.json = b => { r.body = b; return r; }; r.set = (k, v) => { r.headers[k] = v; return r; }; r.setHeader = r.set; return r; };
@@ -33,17 +34,18 @@ test('фильтр: обычные карточки проходят (парко
     assert.equal(checkContent('work', { title: 'Нужен повар', text: 'график 2/2, сайт cafe.ru' }).ok, true);
 });
 
-test('новый аккаунт: приветственное поднятие и кулдаун после первой публикации', async () => {
+test('новый аккаунт: кулдаун 2 часа после первой публикации, карточек пока нет', async () => {
     const cfg = makeCfg();
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
     const invites = new InviteStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await invites.init();
+    const limits = createLimits({ accounts, logger: silent });
     const r = await accounts.register('Новичок', 'correct horse 9');
     const id = (r.user || r.value.user || r.value).id;
-    assert.equal(invites.cooldown(id).waitMs, 0);                 // сразу после регистрации публиковать можно
-    assert.equal(accounts.bumpCount(id), 1);                      // приветственное поднятие в топ
-    await invites.markPublished(id);
-    assert.ok(invites.cooldown(id).waitMs > 0);                   // 2 часа до следующей карточки
-    assert.equal(invites.countCards(id, {}), 0);
+    assert.equal(limits.cooldown(id).waitMs, 0);                  // сразу после регистрации публиковать можно
+    await limits.markPublished(id);
+    assert.ok(limits.cooldown(id).waitMs > 0);                    // 2 часа до следующей карточки
+    assert.equal(limits.countCards(id, {}), 0);
+    assert.equal(await invites.ensureCode(id) ? true : false, true);   // код приглашения выдаётся
 });
 
 test('Telegram: удалить по кнопке снимает услугу и закрывает жалобы; чужой нажавший и неверный секрет отклоняются', async () => {

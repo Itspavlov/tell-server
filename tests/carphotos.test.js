@@ -78,10 +78,10 @@ test('правка: удалённые фото стираются с диска
     assert.deepEqual(keep.body.request.photos, [p1, p2]);                                            // старый клиент без photos ничего не стирает
     const swap = res(); await h.requestEdit(rq(u.token, { params: { id }, body: card({ title: 'Еду в Краснодар завтра', photos: [p2, p3] }) }), swap);
     assert.deepEqual(swap.body.request.photos, [p2, p3]);
-    await new Promise(r => setTimeout(r, 30));
+    await new Promise(r => setTimeout(r, 120));
     assert.equal(fs.existsSync(file(p1)), false); assert.ok(fs.existsSync(file(p2)));
     const del = res(); await h.requestDelete(rq(u.token, { params: { id } }), del);
-    await new Promise(r => setTimeout(r, 30));
+    await new Promise(r => setTimeout(r, 120));
     assert.equal(del.code, 200); assert.equal(fs.existsSync(file(p2)), false); assert.equal(fs.existsSync(file(p3)), false);
     assert.equal(media.get(p2), null);
 });

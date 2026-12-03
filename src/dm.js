@@ -117,6 +117,36 @@ class DmStore {
         return { ok: true, conv: this._summary(user, c), created };
     }
 
+    // Диалог с другом по id аккаунта (без объявления). Порядок канонический:
+    // «гостем» считается меньший id, «владельцем» — больший, поэтому у обоих один и тот же диалог.
+    async openPeer(user, peerId) {
+        const peer = this.accounts.byId(String(peerId || ''));
+        if (!peer) return fail('USER_NOT_FOUND');
+        if (peer.id === user.id) return fail('SELF_DM');
+        if (this._blocked(peer.id, user.id) || this._blocked(user.id, peer.id)) return fail('BLOCKED');
+
+        const [g, o] = String(user.id) < String(peer.id) ? [user, peer] : [peer, user];
+        const pairKey = g.id + '|' + o.key;
+        let c = this.data.convs[this.pair.get(pairKey)];
+        let created = false;
+        if (!c) {
+            c = {
+                id: 'dm_' + crypto.randomBytes(8).toString('hex'),
+                guestId: g.id, ownerKey: o.key, ownerName: o.name,
+                adId: '', adTitle: '', created: this.now(), updated: this.now(), messages: []
+            };
+            this.data.convs[c.id] = c;
+            this.pair.set(pairKey, c.id);
+            created = true;
+        }
+        try { await this.file.save(this.data); }
+        catch (e) {
+            if (created) { delete this.data.convs[c.id]; this.pair.delete(pairKey); }
+            return fail('STORE_UNAVAILABLE');
+        }
+        return { ok: true, conv: this._summary(user, c), created };
+    }
+
     // Хозяин сменил имя: диалоги привязаны к ключу его имени, переносим их на новый
     async renameOwner(oldKey, newKey, newName) {
         if (!oldKey || !newKey) return 0;

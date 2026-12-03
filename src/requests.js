@@ -164,19 +164,16 @@ class RequestStore {
     _purgeAt(r) { return this._expires(r) + (this._isCard(r) ? (this.limits.listingArchiveDays || 90) : 60) * DAY; }
     _status(r) { return r.status === 'active' && this.now() > this._expires(r) ? 'expired' : r.status; }
 
-    // Порядок ленты: 5 самых новых, затем поднятые в топ (свежее поднятие выше), затем остальные
+    // Порядок ленты: новые сверху
     _order(all) {
-        const sorted = all.slice().sort((a, b) => (this._pubAt(b) - this._pubAt(a)) || (a.id < b.id ? -1 : 1));
-        const head = sorted.slice(0, 5), rest = sorted.slice(5);
-        const topped = rest.filter(r => r.toppedAt).sort((a, b) => (b.toppedAt - a.toppedAt) || (a.id < b.id ? -1 : 1));
-        return head.concat(topped, rest.filter(r => !r.toppedAt));
+        return all.slice().sort((a, b) => (this._pubAt(b) - this._pubAt(a)) || (a.id < b.id ? -1 : 1));
     }
 
     _view(r, viewerId) {
         return {
             id: r.id, ownerId: r.ownerId, ownerName: r.ownerName, created: r.created, updated: r.updated,
             expires: this._expires(r), status: this._status(r), mine: viewerId === r.ownerId,
-            publishedAt: this._pubAt(r), topped: !!r.toppedAt, toppedAt: r.toppedAt || 0, variantOf: r.variantOf || null, purgeAt: this._purgeAt(r),
+            publishedAt: this._pubAt(r), variantOf: r.variantOf || null, purgeAt: this._purgeAt(r),
             section: r.section || 'housing', kind: r.kind || 'seek', title: r.title || '', category: r.category, city: r.city, district: r.district, dateFrom: r.dateFrom, dateTo: r.dateTo,
             guests: r.guests, budget: r.budget, negotiable: !!r.negotiable, pets: !!r.pets, sea: Number(r.sea) || 0, text: r.text, notify: r.notify !== false,
             photos: Array.isArray(r.photos) ? r.photos : [],
@@ -265,21 +262,6 @@ class RequestStore {
         return { ok: true, request: this._view(r, user.id) };
     }
 
-    // «Поднять»: карточка раздела встаёт наверх ленты. Раз в 24 часа, срок в ленте не меняется.
-    // Поднятие в топ (за друга или приветственный бонус): карточка встаёт сразу после 5 самых новых.
-    async top(user, id, at) {
-        const r = typeof id === 'string' ? this.data.requests[id] : null;
-        if (!r) return fail('REQUEST_NOT_FOUND');
-        if (r.ownerId !== user.id) return fail('NOT_OWNER');
-        if (!this._isCard(r)) return fail('BAD_REQUEST');
-        if (this._status(r) !== 'active') return fail('REQUEST_CLOSED', { message: 'Сначала верните карточку в ленту' });
-        const prev = r.toppedAt;
-        r.toppedAt = at || this.now();
-        try { await this.file.save(this.data); }
-        catch (e) { if (prev === undefined) delete r.toppedAt; else r.toppedAt = prev; return fail('STORE_UNAVAILABLE'); }
-        return { ok: true, request: this._view(r, user.id) };
-    }
-
     // «Опубликовать снова»: снятая (или закрытая) карточка возвращается в ленту на новый срок и встаёт наверх.
     // Дневной лимит не тратится. У карточки, которая ещё в ленте, — не чаще раза в 24 часа.
     // «Вернуть в ленту»: только для снятой или закрытой карточки — новый срок и место наверху.
@@ -291,8 +273,8 @@ class RequestStore {
         if (!this._isCard(r)) return fail('BAD_REQUEST');
         if (this._status(r) === 'active') return fail('REQUEST_ACTIVE', { message: 'Карточка и так в ленте' });
         const t = this.now();
-        const prev = { status: r.status, publishedAt: r.publishedAt, toppedAt: r.toppedAt, life: r.life, updated: r.updated };
-        r.status = 'active'; r.publishedAt = t; r.updated = t; delete r.life; delete r.toppedAt;
+        const prev = { status: r.status, publishedAt: r.publishedAt, life: r.life, updated: r.updated };
+        r.status = 'active'; r.publishedAt = t; r.updated = t; delete r.life;
         try { await this.file.save(this.data); }
         catch (e) {
             for (const k of Object.keys(prev)) { if (prev[k] === undefined) delete r[k]; else r[k] = prev[k]; }

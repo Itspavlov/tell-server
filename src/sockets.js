@@ -233,6 +233,8 @@ function createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, li
                 if (!needAuth(ack)) return;
                 if (!limiters.joinSocket.hit(socket.id).ok) return reply(ack, fail('RATE_LIMITED'));
                 if (!data || typeof data !== 'object') return reply(ack, fail('BAD_PAYLOAD'));
+                // peerId — диалог с другом по id аккаунта (без объявления); иначе — с хозяином объявления
+                if (data.peerId) return reply(ack, await dms.openPeer(account, String(data.peerId)));
                 reply(ack, await dms.open(account, data.ownerName, { id: data.adId, title: data.adTitle }));
             } catch (e) { logger.error?.(`dm-open: ${e && e.message}`); reply(ack, fail('SERVER_ERROR')); }
         });
@@ -379,7 +381,7 @@ function createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, li
             if (!needGroups(ack)) return;
             if (!limiters.groupInvite.hit(account.id).ok) return reply(ack, fail('RATE_LIMITED'));
             if (!d || typeof d !== 'object') return reply(ack, fail('BAD_PAYLOAD'));
-            const res = await groups.invite(account, d.groupId, d.name);
+            const res = await groups.invite(account, d.groupId, d.friendId ? { friendId: d.friendId } : d.name);
             if (!res.ok) return reply(ack, res);
             tellMembers(res.members, 'group-members', { groupId: d.groupId, added: res.added });
             io.to('user:' + res.added.id).emit('group-invited', { id: res.group.id, name: res.group.name, by: account.name });

@@ -8,7 +8,7 @@
 const crypto = require('crypto');
 
 const REASON = { spam: 'спам', scam: 'мошенничество', abuse: 'оскорбления', adult: '18+', other: 'другое' };
-const KIND = { listing: 'объявление', request: 'запрос', dviz: 'встреча', service: 'услуга', review: 'отзыв', message: 'сообщение', user: 'профиль' };
+const KIND = { listing: 'объявление', request: 'запрос',  service: 'услуга', review: 'отзыв', message: 'сообщение', user: 'профиль' };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 
 function createTelegram({ token = '', chatId = '', secret = '', fetchImpl = (typeof fetch === 'function' ? fetch : null), logger = console, base = 'https://api.telegram.org', siteUrl = 'https://yugiyugi.ru' } = {}) {
@@ -76,7 +76,7 @@ function createTelegram({ token = '', chatId = '', secret = '', fetchImpl = (typ
         },
         notifyReport(rep, count, ctx) {
             if (!on) return Promise.resolve(null);
-            const del = ['listing', 'request', 'service', 'dviz'].includes(rep.kind);
+            const del = ['listing', 'request', 'service'].includes(rep.kind);
             const row = [];
             if (del) row.push({ text: '🗑 Удалить', callback_data: 'del:' + rep.id });
             if (rep.ownerName && rep.kind !== 'user') row.push({ text: '⛔ Бан автора', callback_data: 'ban:' + rep.id });

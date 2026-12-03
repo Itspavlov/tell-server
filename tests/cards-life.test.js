@@ -45,7 +45,6 @@ test('«Вернуть в ленту»: снятая карточка возвр
     const a = (await s.requests.create(u, card())).request;
     assert.equal((await s.requests.republish(u, a.id)).code, 'REQUEST_ACTIVE');        // уже в ленте
     s.clock.t += 8 * DAY;
-    assert.equal((await s.requests.top(u, a.id)).code, 'REQUEST_CLOSED');             // снятую поднять нельзя
     const r = await s.requests.republish(u, a.id);
     assert.equal(r.ok, true); assert.equal(r.request.status, 'active');
     assert.equal(r.request.expires, s.clock.t + 7 * DAY);

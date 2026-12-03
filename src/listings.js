@@ -329,7 +329,7 @@ class ListingStore {
             id: l.id, ownerId: l.ownerId, created: l.created, updated: l.updated, edited: l.editedAt || 0,
             status: this.statusOf(l), publishedAt: this._pubAt(l), expires: this._expires(l),
             ...(this._isActive(l) ? {} : { purgeAt: this._purgeAt(l) }),
-            topped: !!l.toppedAt, toppedAt: l.toppedAt || 0, variantOf: l.variantOf || null,
+            topped: false, toppedAt: 0, variantOf: l.variantOf || null,
             autoWinter: !!l.autoWinter, winterAsk: l.askAt ? l.askAt + this._askHide() : 0, hiddenAt: l.hiddenAt || 0,
             type: a.type, category: a.category || 'apartment', title: a.title, priceNum: a.priceNum, price: a.price,
             location: a.location, description: a.description,
@@ -352,16 +352,10 @@ class ListingStore {
         };
     }
 
-    // Лента: только то, что не снято. Сверху 5 самых новых, затем поднятые в топ (свежее поднятие выше),
-    // затем все остальные по времени. Так поднятие никогда не поднимает выше 6-го места.
+    // Лента: только то, что не снято, новые сверху.
     _feed() {
-        const all = Object.values(this.data.listings).filter(l => this._isActive(l)).sort((a, b) =>
+        return Object.values(this.data.listings).filter(l => this._isActive(l)).sort((a, b) =>
             (b.updated - a.updated) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        const head = all.slice(0, 5);
-        const rest = all.slice(5);
-        const topped = rest.filter(l => l.toppedAt).sort((a, b) => (b.toppedAt - a.toppedAt) || (a.id < b.id ? -1 : 1));
-        const plain = rest.filter(l => !l.toppedAt);
-        return head.concat(topped, plain);
     }
 
     // Страница ленты: новые сверху (при равных метках выше поднятое). before — id последнего полученного объявления.
@@ -496,20 +490,6 @@ class ListingStore {
         return { ok: true, listing: this._compose(l, true), created: isNew };
     }
 
-    // Поднятие в топ (за друга или приветственный бонус): карточка встаёт сразу после 5 самых новых.
-    // Выше 6-го места поднятие не поднимает — это делает сама сортировка ленты.
-    async top(user, id, at) {
-        const l = typeof id === 'string' ? this.data.listings[id] : null;
-        if (!l) return fail('LISTING_NOT_FOUND');
-        if (l.ownerId !== user.id) return fail('NOT_OWNER');
-        if (!this._isActive(l)) return fail('LISTING_ARCHIVED', { message: 'Сначала верните объявление в ленту' });
-        const prev = l.toppedAt;
-        l.toppedAt = at || this.now();
-        try { await this.file.save(this.data); }
-        catch (e) { if (prev === undefined) delete l.toppedAt; else l.toppedAt = prev; return fail('STORE_UNAVAILABLE'); }
-        return { ok: true, listing: this._compose(l, false) };
-    }
-
     // Только календарь занятости: без полной правки карточки и без расхода лимита. unitId пустой — календарь самой карточки (первого варианта).
     async setBusy(user, id, unitId, rawDates) {
         const l = typeof id === 'string' ? this.data.listings[id] : null;
@@ -547,7 +527,7 @@ class ListingStore {
         if (l.ownerId !== user.id) return fail('NOT_OWNER');
         if (this._isActive(l)) return fail('LISTING_ACTIVE', { message: 'Объявление и так в ленте' });
         const t = this.now();
-        const prev = { publishedAt: l.publishedAt, updated: l.updated, bumpedAt: l.bumpedAt, toppedAt: l.toppedAt, notified: l.notified };
+        const prev = { publishedAt: l.publishedAt, updated: l.updated, bumpedAt: l.bumpedAt, notified: l.notified };
         const snapC = this._snapC(l);
         l.publishedAt = t; l.updated = t;
         delete l.bumpedAt; delete l.toppedAt; delete l.notified;

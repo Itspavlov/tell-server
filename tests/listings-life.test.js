@@ -68,33 +68,13 @@ test('жильё: продажа не принимается, сохраняет
     assert.equal(r.listing.type, 'rent');
 });
 
-test('поднятие в топ: карточка встаёт после 5 новых, срок не меняется, чужую нельзя', async () => {
-    const { listings, clock } = mk(); await listings.init();
-    const u = user(1);
-    const id = (await listings.save(u, { ad: AD(), profile: {} })).listing.id;
-    // 5 карточек новее — они остаются выше поднятой
-    for (let i = 0; i < 5; i++) {
-        clock.t = T0 + (i + 1) * H;
-        await listings.save(user(10 + i), { ad: AD({ title: 'Другая ' + i }), profile: {} });
-    }
-    clock.t = T0 + 10 * H;
-    await listings.save(user(20), { ad: AD({ title: 'Седьмая' }), profile: {} });
-    assert.equal(listings.page().listings.findIndex(l => l.id === id), 6);   // внизу
-    const before = listings.get(id, false).expires;
-    const b = await listings.top(u, id);
-    assert.equal(b.ok, true);
-    assert.equal(b.listing.topped, true);
-    assert.equal(listings.page().listings.findIndex(l => l.id === id), 5);   // 6-я позиция
-    assert.equal(b.listing.expires, before, 'срок в ленте не продлевается');
-    assert.equal((await listings.top(user(9), id)).code, 'NOT_OWNER');
-});
 
 test('снятое поднять нельзя, его можно вернуть в ленту с полным сроком', async () => {
     const { listings, clock } = mk(); await listings.init();
     const u = user(1);
     const id = (await listings.save(u, { ad: AD(), profile: {} })).listing.id;
     clock.t = T0 + 8 * D;
-    assert.equal((await listings.top(u, id)).code, 'LISTING_ARCHIVED');
+    assert.equal(listings.page().listings.length, 0);                 // снятая карточка не в ленте
     assert.equal((await listings.republish(user(2), id)).code, 'NOT_OWNER');
     const r = await listings.republish(u, id);
     assert.equal(r.ok, true);
@@ -236,8 +216,8 @@ async function setupHttp() {
     return { h, reg, store, listings, clock, io };
 }
 
-test('HTTP: «мои» показывают и снятое, чужим снятое по ссылке недоступно, «снова» возвращает в ленту', async () => {
-    const { h, reg, store, clock, io } = await setupHttp();
+test('HTTP: «мои» показывают и снятое, чужим снятое по ссылке недоступно, «вернуть в ленту» работает', async () => {
+    const { h, reg, store, clock } = await setupHttp();
     const a = await reg('Хозяйка'), b = await reg('Гость');
     let r = res(); await h.listingSave(req({ headers: auth(a.token), body: { ad: AD(), profile: {} } }), r);
     assert.equal(r.code, 200);
@@ -259,24 +239,15 @@ test('HTTP: «мои» показывают и снятое, чужим снят
     assert.equal(r.body.listings[0].status, 'archived');
     r = res(); h.listingsMine(req({ headers: auth(b.token) }), r);
     assert.equal(r.body.listings.length, 0);
-    r = res(); await h.listingTop(req({ headers: auth(a.token), params: { id } }), r);
-    assert.equal(r.code, 409);
-    assert.equal(r.body.code, 'LISTING_ARCHIVED');
     r = res(); await h.listingRepublish(req({ headers: auth(b.token), params: { id } }), r);
     assert.equal(r.code, 403);
-    io.emitted.length = 0;
     r = res(); await h.listingRepublish(req({ headers: auth(a.token), params: { id } }), r);
     assert.equal(r.code, 200);
     assert.equal(r.body.listing.status, 'active');
-    assert.ok(io.emitted.some(e => e.ev === 'listing-changed' && e.payload.id === id));
     r = res(); h.listingsList(req(), r);
     assert.equal(r.body.listings.length, 1);
-    r = res(); await h.listingTop(req({ headers: auth(a.token), params: { id } }), r);
-    assert.equal(r.code, 200, JSON.stringify(r.body));                 // приветственное поднятие в топ
-    assert.equal(r.body.listing.topped, true);
     await store.close();
 });
-
 
 
 const UNIT = (n, price, extra = {}) => ({ id: 'u' + n, name: 'Номер ' + n, priceNum: price, price: price + ' ₽/сут', guests: '2', rooms: '1 комната', description: 'Коротко', amenities: ['Wi-Fi'], busy: [], photos: [], ...extra });

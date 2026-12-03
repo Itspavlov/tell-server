@@ -6,6 +6,7 @@ const path = require('path');
 const { AccountStore, nameKey } = require('../src/accounts');
 const { DmStore } = require('../src/dm');
 const { GroupStore, AdReactions } = require('../src/groups');
+const { FriendStore } = require('../src/friends');
 const { createSocketLayer } = require('../src/sockets');
 const { makeCfg, makeStore, makeIo, makeSocket, limiters, silent } = require('./helpers');
 
@@ -13,8 +14,9 @@ const PW = 'correct horse 9';
 async function setup() {
     const cfg = makeCfg();
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
+    const friends = new FriendStore({ dataDir: cfg.dataDir, accounts, logger: silent }); await friends.init();
     const dms = new DmStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await dms.init();
-    const groups = new GroupStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await groups.init();
+    const groups = new GroupStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, friends, logger: silent }); await groups.init();
     const adReacts = new AdReactions({ dataDir: cfg.dataDir, logger: silent }); await adReacts.init();
     const store = await makeStore(cfg);
     const io = makeIo();
@@ -22,8 +24,18 @@ async function setup() {
     let n = 0;
     const layer = createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, limiters: lim, logger: silent, newId: () => 'msg_' + (++n) });
     const connect = (token) => { const s = makeSocket({}); s.handshake.auth = token ? { token } : {}; layer.onConnection(s); return s; };
-    const user = async (name) => { const r = await accounts.register(name, PW); return { token: r.token, id: r.user.id, sock: connect(r.token) }; };
-    return { cfg, accounts, groups, adReacts, store, io, connect, user };
+    const created = [];
+    // в группах приглашать можно только друзей: пользователи одного теста сразу дружат между собой
+    const user = async (name) => {
+        const r = await accounts.register(name, PW);
+        const u = { token: r.token, id: r.user.id, sock: connect(r.token) };
+        for (const p of created) { const q = await friends.request(p.id, u.id); if (q.ok && q.status === 'pending') await friends.accept(u.id, q.requestId); }
+        created.push(u);
+        return u;
+    };
+    // чужой человек: зарегистрирован, но не друг
+    const stranger = async (name) => { const r = await accounts.register(name, PW); return { token: r.token, id: r.user.id, sock: connect(r.token) }; };
+    return { cfg, accounts, friends, groups, adReacts, store, io, connect, user, stranger };
 }
 const call = (s, ev, data) => new Promise(r => (data === undefined ? s.fire(ev, r) : s.fire(ev, data, r)));
 const AD = { id: '2', title: 'Сдам студию у моря', price: '3 500 ₽/сутки', location: 'Анапа' };
@@ -48,12 +60,14 @@ test('группа: без входа нельзя', async () => {
     await store.close();
 });
 
-test('приглашение по имени: участник появляется, получает уведомление; чужого имени нет', async () => {
-    const { user, io, store } = await setup();
-    const a = await user('Аня'), b = await user('Борис');
+test('приглашение только другу: по friendId и по имени; чужого имени нет', async () => {
+    const { user, stranger, io, store } = await setup();
+    const a = await user('Аня'), b = await user('Борис'), c = await stranger('Чужак');
     const { group } = await call(a.sock, 'group-create', { name: 'Море' });
     assert.equal((await call(a.sock, 'group-invite', { groupId: group.id, name: 'Нет такого' })).code, 'USER_NOT_FOUND');
-    const inv = await call(a.sock, 'group-invite', { groupId: group.id, name: 'борис' });
+    assert.equal((await call(a.sock, 'group-invite', { groupId: group.id, friendId: c.id })).code, 'NOT_FRIENDS');
+    assert.equal((await call(a.sock, 'group-invite', { groupId: group.id, name: 'Чужак' })).code, 'NOT_FRIENDS');
+    const inv = await call(a.sock, 'group-invite', { groupId: group.id, friendId: b.id });
     assert.equal(inv.ok, true);
     assert.ok(io.emitted.some(e => e.ev === 'group-invited' && e.room === 'user:' + b.id));
     assert.equal((await call(a.sock, 'group-invite', { groupId: group.id, name: 'Борис' })).code, 'ALREADY_MEMBER');
@@ -142,9 +156,12 @@ test('лимиты: максимум 20 участников, группы пе�
     const { user, accounts, cfg, store } = await setup();
     const a = await user('Аня');
     const { group } = await call(a.sock, 'group-create', { name: 'Большая' });
-    for (let i = 0; i < 19; i++) { await accounts.register('Друг' + String.fromCharCode(1040 + i), PW); await call(a.sock, 'group-invite', { groupId: group.id, name: 'Друг' + String.fromCharCode(1040 + i) }); }
-    await accounts.register('Лишний', PW);
-    assert.equal((await call(a.sock, 'group-invite', { groupId: group.id, name: 'Лишний' })).code, 'GROUP_FULL');
+    for (let i = 0; i < 19; i++) {
+        const f = await user('Друг' + String.fromCharCode(1040 + i));
+        await call(a.sock, 'group-invite', { groupId: group.id, friendId: f.id });
+    }
+    const extra = await user('Лишний');
+    assert.equal((await call(a.sock, 'group-invite', { groupId: group.id, friendId: extra.id })).code, 'GROUP_FULL');
     await call(a.sock, 'group-send', { groupId: group.id, text: 'сохрани' });
     const g2 = new GroupStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await g2.init();
     assert.equal(g2.open(accounts.findByKey(nameKey('Аня')), group.id).messages[0].text, 'сохрани');

@@ -70,20 +70,20 @@ test('услуга: видят все, менять может только ав
     await store.close();
 });
 
-test('поднятие в топ: только хозяин, ставит после 5 новых', async () => {
-    const { services, listings, clock, reg, store } = await setup();
+test('развлечения: лента по времени, срок 7 дней, снятую можно вернуть', async () => {
+    const { services, clock, reg, store } = await setup();
     const a = await reg('Анна', true), b = await reg('Борис');
     const s = (await services.save(a, SV())).service;
     clock.t += 3600_000;
     const s2 = (await services.save(a, SV({ title: 'Вторая' }))).service;
-    assert.equal(services.list()[0].id, s2.id);
-    assert.equal((await services.top(b, s.id)).code, 'NOT_OWNER');
-    assert.equal((await services.top(a, s.id)).ok, true);
-    assert.equal(services.list()[0].id, s2.id);           // двух карточек мало: обе в «пятёрке новых»
-    const l = await listings.save(a, { ad: { type: 'rent', title: 'Студия', priceNum: 3000, price: '3 000', location: 'Анапа', description: 'x', photos: [PNG], thumb: PNG }, profile: {} });
-    assert.equal(l.ok, true);
-    assert.equal((await listings.top(b, l.listing.id)).code, 'NOT_OWNER');
-    assert.equal((await listings.top(a, l.listing.id)).ok, true);
+    assert.equal(services.list()[0].id, s2.id);                  // новые сверху
+    clock.t += 8 * 24 * 3600_000;                                 // срок вышел — карточка снята
+    assert.equal(services.list().find(x => x.id === s.id), undefined);
+    assert.equal((await services.republish(b, s.id)).code, 'NOT_OWNER');
+    const r = await services.republish(a, s.id);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.service.status, 'active');
+    assert.equal(services.list()[0].id, s.id);
     await store.close();
 });
 

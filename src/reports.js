@@ -10,7 +10,7 @@ const path = require('path');
 const { JsonFile } = require('./jsonfile');
 const { fail, normalizeText } = require('./validate');
 
-const KINDS = ['listing', 'request', 'dviz', 'service', 'review', 'message', 'user'];
+const KINDS = ['listing', 'request', 'service', 'review', 'message', 'user'];
 const REASONS = ['spam', 'scam', 'abuse', 'adult', 'other'];
 const CAP = 1000, DAY = 24 * 3600 * 1000;
 

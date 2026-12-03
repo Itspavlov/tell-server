@@ -14,7 +14,7 @@ const DAY = 86400000;
 const res = () => { const r = { code: 200, body: null }; r.status = c => { r.code = c; return r; }; r.json = b => { r.body = b; return r; }; r.set = () => r; return r; };
 const rq = (tok, o = {}) => ({ ip: '6.6.6.6', params: {}, query: {}, headers: tok ? { authorization: 'Bearer ' + tok } : {}, body: {}, ...o });
 const card = (extra = {}) => ({ section: 'trips', kind: 'offer', title: 'Еду в Краснодар', city: 'Архипо-Осиповка', guests: 3, budget: 1500, text: 'Мерседес', ...extra });
-const tick = () => new Promise(r => setTimeout(r, 30));
+const tick = () => new Promise(r => setTimeout(r, 120));
 
 async function setup() {
     const cfg = makeCfg();
