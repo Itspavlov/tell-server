@@ -27,6 +27,12 @@ const RENAME_COOLDOWN_MS = 24 * 3600 * 1000;   // имя можно менять
 function nameKey(name) {
     return String(name).normalize('NFC').toLowerCase().replace(/[\s_.'\-]+/g, '');
 }
+// Телефон для поиска: только цифры, последние 10 (8 900 … и +7 900 … — один и тот же номер)
+function phoneKey(raw) {
+    const d = String(raw == null ? '' : raw).replace(/\D+/g, '');
+    if (d.length < 10) return '';
+    return d.slice(-10);
+}
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // без 0/O и 1/I: код не перепутать при переписывании
 const CODE_TTL_MS = 15 * 60 * 1000;
 const CODE_TRIES = 5;
@@ -101,6 +107,33 @@ class AccountStore {
         const id = this.byCodeMap.get(code);
         return id ? (this.data.users[id] || null) : null;
     }
+    // Телефон аккаунта: по нему тоже можно найти человека и добавить в друзья.
+    // Храним только цифры, сравниваем по последним 10 (Россия: +7 и 8 — одно и то же).
+    phoneOf(id) { const u = this.data.users[id]; return u && u.phone ? u.phone : ''; }
+    async setPhone(id, raw) {
+        const u = this.data.users[id];
+        if (!u) return false;
+        const p = phoneKey(raw);
+        if (!p) return false;
+        if (u.phone === p) return true;
+        const prev = u.phone;
+        u.phone = p;
+        try { await this.file.save(this.data); }
+        catch (e) { if (prev === undefined) delete u.phone; else u.phone = prev; return false; }
+        return true;
+    }
+    byPhone(raw) {
+        const p = phoneKey(raw);
+        if (!p) return null;
+        for (const u of Object.values(this.data.users)) if (u.phone === p) return u;
+        return null;
+    }
+    // Поиск по имени (точное совпадение, как при входе)
+    byName(raw) {
+        const n = normalizeName(raw, this.limits);
+        return n.ok ? this.findByKey(nameKey(n.value)) : null;
+    }
+
     async ensureCode(id) {
         const u = this.data.users[id];
         if (!u) return '';

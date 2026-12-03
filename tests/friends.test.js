@@ -24,7 +24,7 @@ async function setup() {
     const now = () => clock.t;
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, now, logger: silent }); await accounts.init();
     const friends = new FriendStore({ dataDir: cfg.dataDir, accounts, now, logger: silent }); await friends.init();
-    const dms = new DmStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, now, logger: silent }); await dms.init();
+    const dms = new DmStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, friends, media: { check: () => ({ ok: true, dur: 3 }) }, now, logger: silent }); await dms.init();
     const invites = new InviteStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, now, logger: silent }); await invites.init();
     const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, now, logger: silent }); await listings.init();
     const limits = createLimits({ accounts, now, logger: silent });
@@ -177,3 +177,57 @@ test('HTTP: заявку можно отклонить, чужие заявки 
     assert.equal(r.body.friends.length, 0);
     await store.close();
 });
+test('друзья: найти человека по имени, ID и телефону и получить заявку', async () => {
+    const { h, reg, accounts, store } = await setup();
+    const a = await reg('Анна'), b = await reg('Борис');
+    await accounts.setPhone(b.id, '+7 (900) 123-45-67');
+    assert.equal(accounts.phoneOf(b.id), '9001234567');            // храним последние 10 цифр
+
+    // по имени (точное совпадение, регистр не важен)
+    let r = res(); await h.friendsRequest(req({ headers: a.hdr, body: { q: 'борис' } }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));
+    assert.equal(r.body.requestId, [a.id, b.id].sort().join('|'));
+    // повторно — та же заявка, без дублей
+    r = res(); await h.friendsRequest(req({ headers: a.hdr, body: { id: b.id } }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));
+    assert.equal(r.body.status, 'pending');
+    await store.close();
+});
+
+test('друзья: поиск по телефону и ID чужого человека', async () => {
+    const { h, reg, accounts, store } = await setup();
+    const a = await reg('Анна'), b = await reg('Борис'), c = await reg('Вера');
+    await accounts.setPhone(b.id, '8 900 555-11-22');
+    await accounts.setPhone(c.id, '+7 900 777-33-44');
+
+    let r = res(); await h.friendsRequest(req({ headers: a.hdr, body: { q: '89005551122' } }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));
+    r = res(); await h.friendsRequest(req({ headers: a.hdr, body: { q: '+7 900 777 33 44' } }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));
+    r = res(); await h.friendsRequest(req({ headers: a.hdr, body: { q: c.id } }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));
+
+    r = res(); await h.friendsRequest(req({ headers: a.hdr, body: { q: '89990000000' } }), r);
+    assert.equal(r.code, 404);                                     // такого телефона нет
+    r = res(); await h.friendsRequest(req({ headers: a.hdr, body: { q: 'Нет такого' } }), r);
+    assert.equal(r.code, 404);
+    await store.close();
+});
+
+test('видеокружки в личных сообщениях: только между друзьями', async () => {
+    const { dms, friends, accounts, reg, store } = await setup();
+    const a = await reg('Анна'), b = await reg('Борис');
+    const ua = accounts.byId(a.id), ub = accounts.byId(b.id);
+    const conv = (await dms.openPeer(ua, b.id)).conv;
+    const video = { id: 'vm_' + 'a'.repeat(32) };
+
+    let r = await dms.send(ua, conv.id, '', null, video);
+    assert.equal(r.code, 'VIDEO_FRIENDS_ONLY');                    // не друзья — нельзя
+    const rel = await friends.request(a.id, b.id);
+    await friends.accept(b.id, rel.requestId);
+    r = await dms.send(ua, conv.id, '', null, video);
+    assert.equal(r.ok, true, JSON.stringify(r));                   // стали друзьями — можно
+    assert.equal(dms.history(ua, conv.id).conv.friend, true);
+    await store.close();
+});
+

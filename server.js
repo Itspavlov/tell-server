@@ -33,7 +33,6 @@ const { WeatherStore } = require('./src/weather');
 const { Geocoder } = require('./src/geocode');
 const { InviteStore } = require('./src/invites');
 const { FriendStore } = require('./src/friends');
-const { LeadStore } = require('./src/leads');
 const { createLimits } = require('./src/limits');
 const { ReportStore } = require('./src/reports');
 const { VerifyStore } = require('./src/verify');
@@ -57,10 +56,10 @@ async function start(env = process.env, logger = console) {
     await accounts.init();
     const media = new MediaStore({ dataDir: cfg.dataDir, logger });
     await media.init();
-    const dms = new DmStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, media, logger });
-    await dms.init();
     const friends = new FriendStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger });
     await friends.init();
+    const dms = new DmStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, media, friends, logger });
+    await dms.init();
     const groups = new GroupStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, media, friends, logger });
     await groups.init();
     const adReacts = new AdReactions({ dataDir: cfg.dataDir, logger });
@@ -98,8 +97,6 @@ async function start(env = process.env, logger = console) {
     const invites = new InviteStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger });
     await invites.init();
     const limitsApi = createLimits({ accounts, logger });
-    const leads = new LeadStore({ dataDir: cfg.dataDir, accounts, friends, logger });
-    await leads.init();
 
     const reports = new ReportStore({ dataDir: cfg.dataDir, logger, hideAt: cfg.reportHideAt });
     await reports.init();
@@ -150,14 +147,11 @@ async function start(env = process.env, logger = console) {
     const gameSweeper = setInterval(() => game.sweep(), 5 * 60 * 1000);
     gameSweeper.unref();
 
-    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits: limitsApi, friends, leads, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
+    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits: limitsApi, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
     server.on('request', app);
 
     const sweeper = setInterval(() => Object.values(limiters).forEach(l => l.sweep()), 60_000);
     sweeper.unref();
-    // «Поделиться клиентом»: предложения живут сутки, просроченные помечаем каждые 10 минут
-    const leadSweeper = setInterval(() => leads.expire().catch(() => {}), 10 * 60 * 1000);
-    leadSweeper.unref();
     const mediaSweeper = setInterval(() => media.sweep().catch(() => {}), 6 * 3600 * 1000);
     mediaSweeper.unref();
     const inviteSweeper = setInterval(() => invites.sweep(), 6 * 3600 * 1000);

@@ -13,7 +13,7 @@ const { cleanFilter, matches: matchesFilter } = require('./searches');
 const { findDupe } = require('./dupes');
 const { MAX_CARDS, COOLDOWN_MS } = require('./limits');
 
-function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, leads = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
+function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
     const ipOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
 
     function limited(res, r) {
@@ -521,8 +521,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
                 ['push', () => pushStore && pushStore.eraseUser(u.id)],
                 ['invites', () => invites && invites.eraseUser(u.id)],
                 ['friends', () => friends && friends.eraseUser(u.id)],
-                ['leads', () => leads && leads.eraseUser(u.id)],
-                ['media', () => media && media.eraseUser(u.id)],
+                                ['media', () => media && media.eraseUser(u.id)],
                 ['dms', () => dms && dms.eraseUser(u)],
                 ['groups', () => groups && groups.eraseUser(u.id)],
                 ['reactions', () => adReacts && adReacts.eraseUser(u.id)],
@@ -915,6 +914,12 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         }
         return { variantOf: d.variant ? d.variant.card.id : null };
     }
+    // Запомнить телефон в аккаунте: по нему человека можно найти и добавить в друзья
+    async function rememberPhone(user, raw) {
+        try { if (accounts && accounts.setPhone && raw) await accounts.setPhone(user.id, raw); }
+        catch (e) { logger.warn?.(`phone: ${e && e.message}`); }
+    }
+
     // ---------- друзья ----------
     // Список друзей, заявки, номер аккаунта (по нему добавляют) и код ссылки для приглашения
     async function friendsMe(req, res) {
@@ -935,14 +940,19 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const rl = limiters.friendWrite ? limiters.friendWrite.hit(user.id) : { ok: true };
         if (!rl.ok) return limited(res, rl);
         const b = req.body && typeof req.body === 'object' ? req.body : {};
-        let toId = typeof b.id === 'string' && b.id ? b.id : '';
-        if (!toId && typeof b.code === 'string') {
-            const code = b.code.trim();
-            if (!/^\d{5}$/.test(code)) return res.status(400).json(fail('USER_NOT_FOUND', { message: 'Номер аккаунта — пять цифр' }));
-            const target = accounts.byCode ? accounts.byCode(code) : null;
-            toId = target ? target.id : '';
+        // Ищем человека по одному полю: ID (u_…), номер аккаунта (5 цифр), телефон или имя
+        const raw = String(b.q != null && b.q !== '' ? b.q : (b.id || b.code || b.phone || b.name || '')).trim();
+        let target = null;
+        if (raw) {
+            const digits = raw.replace(/\D+/g, '');
+            if (/^u_[\w-]{4,40}$/.test(raw)) target = accounts.byId(raw);
+            else if (/^\d{5}$/.test(raw)) target = accounts.byCode ? accounts.byCode(raw) : null;
+            else if (digits.length >= 10) target = accounts.byPhone ? accounts.byPhone(raw) : null;
+            if (!target && accounts.byName) target = accounts.byName(raw);
+            if (!target && digits.length >= 10 && accounts.byPhone) target = accounts.byPhone(raw);
         }
-        if (!toId) return res.status(404).json(fail('USER_NOT_FOUND', { message: 'Такого номера нет. Проверьте номер в профиле' }));
+        const toId = target ? target.id : '';
+        if (!toId) return res.status(404).json(fail('USER_NOT_FOUND', { message: 'Не нашли. Проверьте телефон, номер аккаунта, ID или имя' }));
         const r = await friends.request(user.id, toId);
         if (!r.ok) return res.status(400).json(r);
         if (notifier) {
@@ -979,71 +989,6 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const r = await friends.remove(user.id, String(req.params.id || ''));
         if (!r.ok) return res.status(r.code === 'NOT_FRIENDS' ? 404 : 400).json(r);
         res.json({ ok: true, list: friends.list(user.id) });
-    }
-
-    // ---------- «поделиться клиентом» ----------
-    // Карточка от B по данным клиента: жильё → запрос (seek), остальные разделы → предложение (offer)
-    async function leadToCard(userId, lead) {
-        const u = accounts.byId(userId);
-        if (!u) return { ok: false, code: 'USER_NOT_FOUND' };
-        if (!requests) return { ok: false, code: 'STORE_UNAVAILABLE' };
-        const section = ['housing', 'work', 'trips', 'services'].includes(lead.section) ? lead.section : 'services';
-        const parts = [];
-        if (section === 'housing') parts.push(lead.title);      // у жилья заголовка нет — текст уходит в описание
-        if (lead.text) parts.push(lead.text);
-        if (lead.dates) parts.push('Даты: ' + lead.dates);
-        if (lead.contact) parts.push('Контакт: ' + lead.contact);
-        const r = await requests.create(u, {
-            section,
-            kind: section === 'housing' ? 'seek' : 'offer',
-            title: lead.title,
-            city: lead.city || '',
-            dateFrom: lead.dateFrom || '', dateTo: lead.dateTo || '',
-            guests: lead.guests || undefined,
-            budget: lead.budget || undefined,
-            text: parts.join(' · ')
-        });
-        if (!r.ok) return { ok: false, code: r.code, message: r.message };
-        return { ok: true, cardId: r.request ? r.request.id : '' };
-    }
-
-    async function leadsList(req, res) {
-        if (!leads) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        res.json({ ok: true, ...leads.list(user.id) });
-    }
-
-    // A предлагает клиента другу B
-    async function leadOffer(req, res) {
-        if (!leads) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.leadWrite ? limiters.leadWrite.hit(user.id) : { ok: true };
-        if (!rl.ok) return limited(res, rl);
-        const b = req.body && typeof req.body === 'object' ? req.body : {};
-        const toId = typeof b.toId === 'string' ? b.toId : '';
-        const r = await leads.offer(user.id, toId, b);
-        if (!r.ok) return res.status(r.code === 'NOT_FRIENDS' || r.code === 'USER_NOT_FOUND' ? 403 : r.code === 'LEAD_DUPLICATE' ? 409 : 400).json(r);
-        if (notifier) notifier.notify([toId], { kind: 'lead', title: 'Вам предложили клиента', body: user.name + ': ' + r.lead.title + (r.lead.dates ? ' · ' + r.lead.dates : ''), open: 'leads', tag: 'lead-' + r.lead.id });
-        res.json({ ok: true, lead: r.lead });
-    }
-
-    // B берёт клиента: создаётся карточка от B
-    async function leadAccept(req, res) {
-        if (!leads) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const r = await leads.accept(user.id, String(req.params.id || ''), leadToCard);
-        if (!r.ok) return res.status(r.code === 'LEAD_NOT_FOUND' ? 404 : r.code === 'LEAD_EXPIRED' || r.code === 'LEAD_NOT_AVAILABLE' ? 409 : 400).json(r);
-        if (notifier && r.lead && r.lead.from) notifier.notify([r.lead.from.id], { kind: 'lead', title: 'Клиента взяли в работу', body: user.name + ' взял(а) клиента: ' + r.lead.title, open: 'leads', tag: 'lead-ok-' + r.lead.id });
-        res.json({ ok: true, lead: r.lead, cardId: r.cardId });
-    }
-
-    async function leadDecline(req, res) {
-        if (!leads) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const r = await leads.decline(user.id, String(req.params.id || ''));
-        if (!r.ok) return res.status(r.code === 'LEAD_NOT_FOUND' ? 404 : 409).json(r);
-        if (notifier && r.lead && r.lead.from) notifier.notify([r.lead.from.id], { kind: 'lead', title: 'Клиента не взяли', body: user.name + ' отказался(-ась): ' + r.lead.title, open: 'leads', tag: 'lead-no-' + r.lead.id });
-        res.json({ ok: true, lead: r.lead });
     }
 
     // ---------- объявления ----------
@@ -1160,6 +1105,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const r = await requests.create(user, payload);
         if (!r.ok) return requestFail(res, r);
         if (limits) { await limits.markPublished(user.id); }
+        if (req.body && req.body.phone) await rememberPhone(user, req.body.phone);
         // Непроверенный автор: любая карточка ждёт модератора, кроме «ищу» (ищу жильё, работу, поездку: это люди, а не объявления)
         const rsec = sectionOf(body.section);
         const held = r.request.kind !== 'seek' ? await holdForReview('request', r.request.id, user, { title: r.request.title || r.request.text, price: r.request.budget ? r.request.budget + ' ₽' : '', text: r.request.text, section: rsec, offer: r.request.kind === 'offer' }) : false;
@@ -1444,6 +1390,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const r = await listings.save(user, payload);
         if (!r.ok) return listingFail(res, r);
         if (limits && r.created) { await limits.markPublished(user.id); }
+        if (req.body && req.body.profile && req.body.profile.phone) await rememberPhone(user, req.body.profile.phone);
         // первая карточка нового автора ждёт одобрения модератора (в Telegram)
         const held = r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }) : false;
         io.emit('listing-changed', { id: r.listing.id });
@@ -1739,6 +1686,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const r = await services.save(user, payload);
         if (!r.ok) return serviceFail(res, r);
         if (limits && r.created) { await limits.markPublished(user.id); }
+        if (b && b.phone) await rememberPhone(user, b.phone);
         const held = r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }) : false;
         res.json({ ok: true, service: r.service, created: r.created, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
     }
@@ -2065,15 +2013,15 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, friendsMe, friendsRequest, friendsAccept, friendsDecline, friendRemove, leadsList, leadOffer, leadAccept, leadDecline, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceRepublish, serviceDelete, requestRepublish, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, friendsMe, friendsRequest, friendsAccept, friendsDecline, friendRemove, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceRepublish, serviceDelete, requestRepublish, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
-function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, leads = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push, pushStore, notifier, logger }) {
+function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, limiters, io, push, pushStore, notifier, logger }) {
     const app = express();
     if (cfg.trustProxy) app.set('trust proxy', 1);
     app.disable('x-powered-by');
 
-    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits, friends, leads, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
+    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, limiters, io, push, pushStore, notifier, logger });
     app.use(cors({
         origin: (origin, cb) => cb(null, !origin || isOriginAllowed(origin, cfg)),
         methods: ['GET', 'POST', 'DELETE'],
@@ -2180,11 +2128,6 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.post('/api/friends/:id/decline', express.json({ limit: '1kb' }), h.friendsDecline);
     app.delete('/api/friends/:id', h.friendRemove);
     app.get('/api/invites/me', h.friendsMe);                     // старый адрес — для совместимости
-    // «Поделиться клиентом»
-    app.get('/api/leads', h.leadsList);
-    app.post('/api/leads', express.json({ limit: '8kb' }), h.leadOffer);
-    app.post('/api/leads/:id/accept', express.json({ limit: '1kb' }), h.leadAccept);
-    app.post('/api/leads/:id/decline', express.json({ limit: '1kb' }), h.leadDecline);
     app.get('/api/listings/:id', h.listingGet);
     app.get('/api/listings/:id/reviews', h.reviewsList);
     app.post('/api/listings/:id/reviews', express.json({ limit: '4kb' }), h.reviewSave);

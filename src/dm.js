@@ -16,10 +16,11 @@ const BLOCK_CAP = 200, REPORT_CAP = 500, REPORT_REASONS = ['spam', 'scam', 'abus
 const DAY = 86400000;
 
 class DmStore {
-    constructor({ dataDir, accounts, limits, media = null, now = Date.now, logger = console, fsImpl }) {
+    constructor({ dataDir, accounts, limits, media = null, friends = null, now = Date.now, logger = console, fsImpl }) {
         this.media = media;
         this.file = new JsonFile({ file: path.join(dataDir, 'dms.json'), fsImpl });
         this.accounts = accounts;
+        this.friends = friends;        // видеокружки в личных сообщениях — только между друзьями
         this.limits = limits;
         this.now = now;
         this.logger = logger;
@@ -62,6 +63,7 @@ class DmStore {
         const last = vis[vis.length - 1];
         return {
             id: c.id, with: other, adTitle: c.adTitle || '', adId: c.adId || '',
+            peerId: otherId || '', friend: !!(this.friends && otherId && this.friends.areFriends(user.id, otherId)),
             last: last ? { text: last.video ? 'Видеосообщение' : (last.voice ? 'Голосовое сообщение' : (last.photo && !last.text ? 'Фото' : last.text.slice(0, 80))), video: !!last.video, voice: !!last.voice, time: last.time, mine: last.from === user.id } : null,
             updated: c.updated,
             unread: vis.filter(m => m.from !== user.id && m.time > myRead).length,
@@ -272,6 +274,8 @@ class DmStore {
             photo = { id: rawPhoto.id };
         }
         if (rawVideo) {
+            // видеокружки — только между друзьями (в группах они разрешены всегда)
+            if (this.friends && !this.friends.areFriends(user.id, this._otherId(user, c))) return fail('VIDEO_FRIENDS_ONLY');
             const chk = this.media && typeof rawVideo === 'object' ? this.media.check(rawVideo.id, user.id, 'video') : { ok: false };
             if (!chk.ok) return fail('BAD_PAYLOAD');
             video = { id: rawVideo.id, dur: chk.dur };
