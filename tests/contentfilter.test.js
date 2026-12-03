@@ -191,3 +191,12 @@ test('проверка перед показом: «Нужен официант�
     assert.equal(q.code, 200, JSON.stringify(q.body)); assert.equal(q.body.held, true);
     await store.close();
 });
+
+test('цены по категориям: 900 000 проходит для поездок и не проходит для жилья', () => {
+    assert.equal(checkContent('trips', { title: 'Продаю авто', text: 'Kia Rio, 2019', priceNum: 900000 }).ok, true);
+    assert.equal(checkContent('housing', { title: 'Квартира у моря', text: 'Посуточно', priceNum: 900000 }).ok, false);
+    assert.equal(checkContent('housing', { title: 'Дом у моря', text: 'На длительный', priceNum: 900000, long: true }).ok, false);
+    assert.equal(checkContent('housing', { title: 'Дом у моря', text: 'На длительный', priceNum: 150000, long: true }).ok, true);
+    assert.equal(checkContent('services', { title: 'Прогулка на катере', text: '2 часа', priceNum: 150000 }).ok, false);
+    assert.equal(checkContent('services', { title: 'Прогулка на катере', text: '2 часа', priceNum: 3000 }).ok, true);
+});

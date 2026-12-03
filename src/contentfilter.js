@@ -39,9 +39,18 @@ function checkContent(section, f) {
         if (RE_TRADE.test(title) && /(продам|продаю|продается|продаётся)/.test(title)) return reject('sale', 'Продажа в «Жилье» недоступна: здесь только аренда');
         const p = Number(f.priceNum);
         if (Number.isFinite(p)) {
-            const lo = f.long ? 3000 : 300, hi = f.long ? 1500000 : 150000;
-            if (p < lo || p > hi) return reject('price', f.long ? 'Укажите реальную цену за месяц: от 3 000 ₽' : 'Укажите реальную цену за сутки: от 300 ₽');
+            const lo = f.long ? 5000 : 500, hi = f.long ? 200000 : 50000;
+            if (p < lo || p > hi) return reject('price', f.long ? 'Укажите реальную цену за месяц: от 5 000 до 200 000 ₽' : 'Укажите реальную цену за сутки: от 500 до 50 000 ₽');
         }
+    }
+    if (section === 'trips') {
+        // авто продаётся/перевозится целиком: свой диапазон цен
+        const p = Number(f.priceNum);
+        if (Number.isFinite(p) && (p < 100000 || p > 10000000)) return reject('price', 'Укажите реальную цену автомобиля: от 100 000 до 10 000 000 ₽');
+    }
+    if (section === 'services') {
+        const p = Number(f.priceNum);
+        if (Number.isFinite(p) && (p < 100 || p > 100000)) return reject('price', 'Укажите реальную цену услуги: от 100 до 100 000 ₽');
     }
     return { ok: true };
 }

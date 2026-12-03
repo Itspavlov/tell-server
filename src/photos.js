@@ -33,6 +33,10 @@ class PhotoStore {
     async init() {
         await this.fs.mkdir(this.dir, { recursive: true });
         try { this.verdicts = JSON.parse(await this.fs.readFile(this.verdictFile, 'utf8')) || {}; } catch (e) { this.verdicts = {}; }
+        // вердикты старше 30 дней не нужны: фото уже могли удалить
+        const cut = this.now() - 30 * 86400000, keys0 = Object.keys(this.verdicts);
+        for (const k of keys0) { const v = this.verdicts[k]; if (!v || !v.at || v.at < cut) delete this.verdicts[k]; }
+        if (keys0.length !== Object.keys(this.verdicts).length) { try { await this.fs.writeFile(this.verdictFile, JSON.stringify(this.verdicts)); } catch (e) {} }
         this.files.clear(); this.bytes = 0;
         for (const name of await this.fs.readdir(this.dir)) {
             if (!NAME_RE.test(name)) continue;

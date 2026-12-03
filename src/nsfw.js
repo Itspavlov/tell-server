@@ -75,7 +75,7 @@ function decide(scores) {
 }
 
 function createNsfwChecker({ cfg = {}, logger = console, classify = null, timeoutMs = null } = {}) {
-    let model = null, loading = null, unavailable = false, tf = null;
+    let model = null, loading = null, unavailable = false, tf = null, lastErrorAt = 0;
     const limit = timeoutMs || cfg.nsfwTimeoutMs || DEFAULT_TIMEOUT_MS;
     const injected = typeof classify === 'function' ? classify : null;
 
@@ -129,12 +129,15 @@ function createNsfwChecker({ cfg = {}, logger = console, classify = null, timeou
         if (injected) return decide(await injected(buf));
         const m = await loadModel();
         if (!m) return { verdict: 'pending', score: 0, reason: 'no_model' };
-        let tensor = null;
+        let tensor = null, probs = null;
         try {
             tensor = decode(buf);
-            const probs = await m.classify(tensor, 5);
+            probs = await m.classify(tensor, 5);
+            lastErrorAt = 0;
             return decide(probs);
         } catch (e) {
+            lastErrorAt = Date.now();                        // модель упала: кэш самопроверки больше не используем
+            unavailable = true;
             logger.warn?.(`nsfw: не удалось проверить снимок: ${(e && e.message || '').split('\n')[0]}`);
             return { verdict: 'pending', score: 0, reason: 'error' };
         } finally {
@@ -142,10 +145,11 @@ function createNsfwChecker({ cfg = {}, logger = console, classify = null, timeou
         }
     }
 
-    // Самопроверка: прогоняем реальный чистый снимок (224×224 серый), результат кэшируем на 6 часов
+    // Самопроверка: прогоняем реальный чистый снимок (224×224 серый), результат кэшируем на 6 часов.
+    // Если модель упала (ошибка/нет модели) — кэш не используем, healthz сразу покажет проблему.
     let lastSelf = { at: 0, verdict: 'not_run', score: 0, reason: '' };
     async function selfTest(force) {
-        if (!force && lastSelf.at && Date.now() - lastSelf.at < 6 * 3600 * 1000) return lastSelf.verdict;
+        if (!force && !lastErrorAt && lastSelf.at && Date.now() - lastSelf.at < 6 * 3600 * 1000) return lastSelf.verdict;
         let r = { verdict: 'pending', score: 0, reason: 'self_error' };
         try {
             const w = 224, h = 224, data = Buffer.alloc(w * h * 4);
@@ -154,7 +158,9 @@ function createNsfwChecker({ cfg = {}, logger = console, classify = null, timeou
             r = await run(Buffer.from(jpg));
         } catch (e) { r = { verdict: 'pending', score: 0, reason: 'self_error' }; }
         lastSelf = { at: Date.now(), verdict: r.verdict, score: r.score || 0, reason: r.reason || '' };
-        return lastSelf.verdict;
+        if (r.reason === 'error' || r.reason === 'self_error') return 'fail';
+        if (r.reason === 'no_model') return 'unavailable';
+        return r.verdict;                                  // ok | pending | blocked
     }
 
     return {

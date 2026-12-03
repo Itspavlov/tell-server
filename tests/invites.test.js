@@ -19,7 +19,7 @@ let ipN = 10;
 
 const res = () => { const r = { code: 200, body: null }; r.status = c => { r.code = c; return r; }; r.json = b => { r.body = b; return r; }; r.set = () => r; return r; };
 const req = (o = {}) => ({ ip: '4.4.4.4', params: {}, query: {}, headers: {}, body: {}, ...o });
-const AD = (n, extra = {}) => ({ ad: { type: 'rent', title: 'Студия ' + n, priceNum: 1000 + Number(n) * 500, price: (1000 + Number(n) * 500) + ' ₽/сут', location: 'Анапа, улица ' + n + ', дом ' + n, description: 'Уютно, до моря 5 минут', photos: [PNG, PNG], thumb: PNG, form: { rooms: '1', guests: '3' }, ...extra }, profile: {} });
+const AD = (n, extra = {}) => ({ ad: { type: 'rent', title: 'Студия ' + n, priceNum: 1000 + (Number(n) % 20) * 100, price: (1000 + (Number(n) % 20) * 100) + ' ₽/сут', location: 'Анапа, улица ' + n + ', дом ' + n, description: 'Уютно, до моря 5 минут', photos: [PNG, PNG], thumb: PNG, form: { rooms: '1', guests: '3' }, ...extra }, profile: {} });
 
 async function setup() {
     const cfg = makeCfg();
@@ -105,7 +105,7 @@ test('дубли: точный, похожий с force и вариант ряд
     assert.equal(r.code, 200, JSON.stringify(r.body));
     r = await put(AD(1));                                      // тот же текст, место и цена
     assert.equal(r.code, 409); assert.equal(r.body.code, 'DUPLICATE_EXACT'); assert.ok(r.body.existingId);
-    const same = { location: 'Анапа, улица 1, дом 1', priceNum: 1550, price: '1 550' };
+    const same = { location: 'Анапа, улица 1, дом 1', priceNum: 1150, price: '1 150' };   // +4,5% к первой
     r = await put(AD(2, same));                                 // цена +3%, название похоже
     assert.equal(r.code, 409); assert.equal(r.body.code, 'DUPLICATE_SIMILAR');
     r = await put({ ...AD(2, same), force: true });

@@ -908,7 +908,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     function photoRejected(res, v) {
         return res.status(400).json({ ok: false, code: 'PHOTO_REJECTED', score: v && v.score || 0, message: 'Фото отклонено: обнажёнка или насилие. Загрузите другие снимки' });
     }
-    const moderationAll = () => !cfg || cfg.moderationAll !== false;
+    const moderationAll = () => !!(cfg && cfg.moderationAll === true);   // режим «все на модерацию» только при явном true
 
     // Похожие карточки одного автора (точный дубль, похожее, вариант рядом на карте)
     const dupeCards = (kind, user) => {
@@ -1307,13 +1307,24 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     // на сайте остаётся кнопка «Позвонить», которая просит войти.
     const maskPhone = (l, viewerId) => (viewerId || !l || !l.owner ? l : { ...l, owner: { ...l.owner, phone: '', phoneLocked: !!l.owner.phone } });
 
+    // Карточки на модерации: автор видит их первыми и с пометкой «проверяется»
+    function pendingFirst(list, viewerId) {
+        if (!reports || !Array.isArray(list)) return list;
+        const hid = reports.hiddenIds('listing');
+        if (!hid.size) return list;
+        const mark = (x) => ({ ...x, pending: hid.has(x.id) });
+        const head = [], rest = [];
+        for (const x of list) { const y = mark(x); (hid.has(x.id) ? head : rest).push(y); }
+        return head.concat(rest);
+    }
+
     function listingsList(req, res) {
         if (!listings) return res.status(404).json({ error: 'Not found' });
         const r = limiters.history.hit(ipOf(req));
         if (!r.ok) return limited(res, r);
         const pg = listings.page({ limit: req.query.limit, before: req.query.before });
         const vid = viewerOf(req);
-        res.json({ ok: true, listings: hideFor('listing', pg.listings, reports && reports.hiddenIds('listing').size ? vid : null).map(l => maskPhone(l, vid)), next: pg.next, total: pg.total });
+        res.json({ ok: true, listings: pendingFirst(hideFor('listing', pg.listings, reports && reports.hiddenIds('listing').size ? vid : null).map(l => maskPhone(l, vid)), vid), next: pg.next, total: pg.total });
     }
 
     // Карта: объявления только из видимой области. ?bbox=юг,запад,север,восток&z=масштаб&f=фильтры (JSON, как у подписки на поиск)
@@ -1945,7 +1956,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         const rl = limiters.history.hit(user.id);
         if (!rl.ok) return limited(res, rl);
         res.set('Cache-Control', 'no-store');
-        res.json({ ok: true, listings: listings.mine(user.id) });
+        res.json({ ok: true, listings: pendingFirst(listings.mine(user.id), user.id) });
     }
 
     // «Опубликовать снова»: полный новый срок в ленте, без правок и без расхода дневного лимита

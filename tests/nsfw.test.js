@@ -136,3 +136,23 @@ test('HTTP: спорное фото (0.5) у проверенного — pendin
     assert.equal(r.body.held, true);
     await store.close();
 });
+
+test('pending-карточка автора сверху у него, другие её не видят', async () => {
+    const { h, reg, store } = await setup(CLOTHES);
+    const a = await reg('Новичок', false);          // непроверенный → pending
+    const b = await reg('Хозяйка', true);          // проверенная → сразу в ленте
+    let r = res(); await h.listingSave(req({ headers: auth(a.token), body: AD() }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));
+    assert.equal(r.body.held, true);
+    r = res(); await h.listingSave(req({ headers: auth(b.token), body: AD() }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));
+    assert.equal(r.body.held, undefined);
+    // A: своя pending-карточка сверху и с пометкой
+    r = res(); await h.listingsList(req({ headers: auth(a.token) }), r);
+    assert.equal(r.body.listings[0].pending, true, 'своя — первой');
+    // B: pending A не видит
+    r = res(); await h.listingsList(req({ headers: auth(b.token) }), r);
+    assert.equal(r.body.listings.some(x => x.pending), false);
+    assert.equal(r.body.listings.length, 1);
+    await store.close();
+});
