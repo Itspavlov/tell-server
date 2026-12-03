@@ -35,6 +35,7 @@ const { InviteStore } = require('./src/invites');
 const { FriendStore } = require('./src/friends');
 const { createLimits } = require('./src/limits');
 const { createNsfwChecker } = require('./src/nsfw');
+const { createWeaponChecker } = require('./src/weapons');
 const { ReportStore } = require('./src/reports');
 const { VerifyStore } = require('./src/verify');
 const { PhotoStore } = require('./src/photos');
@@ -149,9 +150,10 @@ async function start(env = process.env, logger = console) {
     gameSweeper.unref();
 
     const nsfw = createNsfwChecker({ cfg, logger });
+    const weapons = createWeaponChecker({ cfg, logger });
     // Прогрев: модель локальная (models/nsfw или /opt/tell/models), сеть не нужна
     if (process.env.NSFW_WARMUP !== '0') nsfw.warmup().then(s => logger.info?.('nsfw: готовность ' + s)).catch(() => {});
-    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits: limitsApi, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, nsfw, limiters, io, push, pushStore, notifier, logger });
+    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits: limitsApi, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, nsfw, weapons, limiters, io, push, pushStore, notifier, logger });
     server.on('request', app);
 
     const sweeper = setInterval(() => Object.values(limiters).forEach(l => l.sweep()), 60_000);
