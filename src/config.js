@@ -103,7 +103,7 @@ function loadConfig(env = process.env) {
             listingArchiveDays: 90,
             listingPurgeWarnDays: 7,
             // Проверка фото и модерация: пока фото проверяет не человек, все новые карточки ждут модератора
-    moderationAll: String(env.MODERATION_ALL === undefined ? '0' : env.MODERATION_ALL) === '1',
+    moderationAll: String(env.MODERATION_ALL === undefined ? '1' : env.MODERATION_ALL) === '1',
     nsfwModel: String(env.NSFW_MODEL || ''),
     nsfwTimeoutMs: intEnv(env, 'NSFW_TIMEOUT_MS', 20000, 1000, 60000),
     serviceTz: env.SERVICE_TZ || 'Europe/Moscow',
