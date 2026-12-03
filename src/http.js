@@ -46,7 +46,10 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         });
     }
 
-    function healthz(req, res) { res.json({ ok: true, nsfw: nsfw ? nsfw.status() : 'off' }); }
+    async function healthz(req, res) {
+        const check = nsfw ? await nsfw.selfTest(false) : 'off';     // реальный прогон на тестовом снимке (кэш 6 ч)
+        res.json({ ok: true, nsfw: nsfw ? nsfw.status() : 'off', nsfwCheck: check });
+    }
 
     function readyz(req, res) {
         const s = store.stats();
@@ -879,11 +882,19 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
     // Итог по всем снимкам карточки: blocked / pending / ok. Без модели — pending (не публикуем сразу).
     async function photoVerdictOf(list) {
         if (!nsfw) return { verdict: 'pending', score: 0, reason: 'no_ai' };
+        const all = (Array.isArray(list) ? list : []).filter(v => typeof v === 'string' && v);
+        // На больших карточках проверяем обложку и каждое третье фото: 6 снимков по ~2.5 с — долго для слабого VPS
+        const pick = all.length > 2 ? [all[0], ...all.slice(3).filter((_, i) => i % 3 === 0)] : all;
         const out = [];
-        for (const v of (Array.isArray(list) ? list : []).slice(0, 8)) {
+        for (const v of pick.slice(0, 8)) {
             const buf = photoBuf(v);
             if (!buf) continue;
-            out.push(await nsfw.check(buf));
+            const hit = photos && photos.refFor ? photos.refFor(v) : null;
+            const cached = hit && photos.verdictByName(hit.name);
+            if (cached) { out.push({ verdict: cached.verdict, score: cached.score || 0, cached: true }); continue; }
+            const r = await nsfw.check(buf);
+            if (hit) photos.setVerdict(hit.name, r);
+            out.push(r);
         }
         return nsfw.aggregate(out);
     }
@@ -1131,7 +1142,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (req.body && req.body.phone) await rememberPhone(user, req.body.phone);
         // Непроверенный автор: любая карточка ждёт модератора, кроме «ищу» (ищу жильё, работу, поездку: это люди, а не объявления)
         const rsec = sectionOf(body.section);
-        const held = r.request.kind !== 'seek' ? await holdForReview('request', r.request.id, user, { title: r.request.title || r.request.text, price: r.request.budget ? r.request.budget + ' ₽' : '', text: r.request.text, section: rsec, offer: r.request.kind === 'offer' }, { force: moderationAll() || rv.verdict !== 'ok' }) : false;
+        const held = r.request.kind !== 'seek' ? await holdForReview('request', r.request.id, user, { title: r.request.title || r.request.text, price: r.request.budget ? r.request.budget + ' ₽' : '', text: r.request.text, section: rsec, offer: r.request.kind === 'offer' }, { force: moderationAll() || rv.verdict !== 'ok' || !isVerified(user, rsec) }) : false;
         io.emit('request-changed', { id: r.request.id });
         const found = listings ? requests.countMatches(requests.data.requests[r.request.id], listings) : 0;
         const alike = listings ? requests.countSimilar(requests.data.requests[r.request.id], listings) : 0;
@@ -1423,7 +1434,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (limits && r.created) { await limits.markPublished(user.id); }
         if (req.body && req.body.profile && req.body.profile.phone) await rememberPhone(user, req.body.profile.phone);
         // первая карточка нового автора ждёт одобрения модератора (в Telegram)
-        const held = r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }, { force: moderationAll() || pv.verdict !== 'ok' }) : false;
+        const held = r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }, { force: moderationAll() || pv.verdict !== 'ok' || !isVerified(user, 'housing') }) : false;
         io.emit('listing-changed', { id: r.listing.id });
         res.json({ ok: true, listing: r.listing, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
         // подписчикам на поиск: только о новых объявлениях
@@ -1720,7 +1731,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (!r.ok) return serviceFail(res, r);
         if (limits && r.created) { await limits.markPublished(user.id); }
         if (b && b.phone) await rememberPhone(user, b.phone);
-        const held = r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }, { force: moderationAll() || sv2.verdict !== 'ok' }) : false;
+        const held = r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }, { force: moderationAll() || sv2.verdict !== 'ok' || !isVerified(user, 'services') }) : false;
         res.json({ ok: true, service: r.service, created: r.created, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
     }
 

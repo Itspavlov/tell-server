@@ -21,7 +21,7 @@ const NUDE = [{ className: 'Porn', probability: 0.93 }, { className: 'Neutral', 
 const SPICY = [{ className: 'Sexy', probability: 0.52 }, { className: 'Porn', probability: 0.2 }, { className: 'Neutral', probability: 0.25 }, { className: 'Hentai', probability: 0.03 }];
 
 async function setup(scores) {
-    const cfg = makeCfg();
+    const cfg = Object.assign({}, makeCfg());      // конфиг заморожен: берём копию, чтобы менять флаги
     const clock = { t: Date.parse('2027-03-10T12:00:00Z') };
     const now = () => clock.t;
     const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, now, logger: silent }); await accounts.init();
@@ -38,7 +38,6 @@ async function setup(scores) {
     };
     return { cfg, clock, accounts, listings, reports, nsfw, store, h, reg };
 }
-// END
 
 
 test('порог: 0.93 Porn — блок, 0.52 Sexy — pending, чистое — ok', () => {
@@ -73,22 +72,63 @@ test('HTTP: фото с обнажёнкой не публикуется', async
     await store.close();
 });
 
-test('HTTP: чистое фото — проверенный автор всё равно ждёт модератора (Этап 2)', async () => {
-    const { h, reg, listings, store } = await setup(CLOTHES);
-    const u = await reg('Хозяйка', true);
+test('HTTP: проверенный автор + чистое фото — публикуется сразу', async () => {
+    const cfg = Object.assign({}, makeCfg());
+    cfg.moderationAll = false;                                  // Этап 3: проверенный и чистое фото — без модерации
+    const accounts = new AccountStore({ dataDir: cfg.dataDir, limits: cfg.limits, logger: silent }); await accounts.init();
+    const listings = new ListingStore({ dataDir: cfg.dataDir, accounts, limits: cfg.limits, logger: silent }); await listings.init();
+    const reports = new ReportStore({ dataDir: cfg.dataDir, logger: silent, hideAt: 3 }); await reports.init();
+    const store = await makeStore(cfg);
+    const nsfw = createNsfwChecker({ classify: async () => CLOTHES, logger: silent });
+    const admin = createAdmin({ token: '', dataDir: cfg.dataDir, logger: silent });
+    const h = createHandlers({ cfg, store, admin, accounts, listings, reports, nsfw, limiters: limiters(cfg), io: makeIo(), logger: silent });
+    const r0 = await accounts.register('Хозяйка', PW);
+    await accounts.setVerified(nameKey('Хозяйка'), true);
+    const u = { ...accounts.authenticate(r0.token), token: r0.token };
     let r = res(); await h.listingSave(req({ headers: auth(u.token), body: AD() }), r);
     assert.equal(r.code, 200, JSON.stringify(r.body));
-    assert.equal(r.body.held, true, 'карточка на модерации');
-    const id = r.body.listing.id;
+    assert.equal(r.body.held, undefined, 'не на модерации');
     r = res(); h.listingsList(req(), r);
-    assert.equal(r.body.listings.length, 0);
-    r = res(); h.listingsMine(req({ headers: auth(u.token) }), r);
-    assert.equal(r.body.listings.length, 1);
-    assert.equal(listings.get(id, true).id, id);
+    assert.equal(r.body.listings.length, 1, 'гость видит карточку');
     await store.close();
 });
 
-test('HTTP: спорное фото (0.5) — карточка на модерации', async () => {
+test('HTTP: непроверенный автор + чистое фото — pending, другие не видят', async () => {
+    const { h, reg, store } = await setup(CLOTHES);
+    const u = await reg('Новичок', false);
+    const b = await reg('Гость', true);
+    let r = res(); await h.listingSave(req({ headers: auth(u.token), body: AD() }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));
+    assert.equal(r.body.held, true, 'ждёт модератора');
+    r = res(); h.listingsList(req({ headers: auth(b.token) }), r);
+    assert.equal(r.body.listings.length, 0, 'B не видит pending A');
+    r = res(); h.listingsMine(req({ headers: auth(u.token) }), r);
+    assert.equal(r.body.listings.length, 1, 'автор видит свою');
+    await store.close();
+});
+
+test('HTTP: AI не успел за 20 секунд — pending, не публикуем', async () => {
+    const cfgSlow = Object.assign({}, makeCfg());
+    cfgSlow.moderationAll = false;
+    const { createHandlers: ch } = require('../src/http');
+    const { AccountStore: AS, nameKey: nk } = require('../src/accounts');
+    const reports = new ReportStore({ dataDir: cfgSlow.dataDir, logger: silent, hideAt: 3 }); await reports.init();
+    const accounts = new AS({ dataDir: cfgSlow.dataDir, limits: cfgSlow.limits, logger: silent }); await accounts.init();
+    const listings = new ListingStore({ dataDir: cfgSlow.dataDir, accounts, limits: cfgSlow.limits, logger: silent }); await listings.init();
+    const slow = createNsfwChecker({ classify: () => new Promise(r => setTimeout(() => r(CLOTHES), 300)), timeoutMs: 40, logger: silent });
+    const admin = createAdmin({ token: '', dataDir: cfgSlow.dataDir, logger: silent });
+    const store = await makeStore(cfgSlow);
+    const h = ch({ cfg: cfgSlow, store, admin, accounts, listings, reports, nsfw: slow, limiters: limiters(cfgSlow), io: makeIo(), logger: silent });
+    const r0 = await accounts.register('Хозяйка', PW);
+    await accounts.setVerified(nk('Хозяйка'), true);
+    const u = { ...accounts.authenticate(r0.token), token: r0.token };
+    const r = res(); await h.listingSave(req({ headers: auth(u.token), body: AD() }), r);
+    assert.equal(r.code, 200, JSON.stringify(r.body));
+    assert.equal(r.body.held, true, 'не успели — на модерацию');
+    await store.close();
+});
+
+test('HTTP: спорное фото (0.5) у проверенного — pending', async () => {
     const { h, reg, store } = await setup(SPICY);
     const u = await reg('Хозяйка', true);
     const r = res(); await h.listingSave(req({ headers: auth(u.token), body: AD() }), r);

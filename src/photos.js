@@ -26,10 +26,13 @@ class PhotoStore {
         this.now = now; this.logger = logger; this.fs = fsImpl;
         this.files = new Map();      // имя файла -> { size, time }
         this.bytes = 0;
+        this.verdicts = {};          // имя файла -> { verdict, score, at } — кэш проверки фото по sha256
+        this.verdictFile = path.join(dataDir, 'photos-verdicts.json');
     }
 
     async init() {
         await this.fs.mkdir(this.dir, { recursive: true });
+        try { this.verdicts = JSON.parse(await this.fs.readFile(this.verdictFile, 'utf8')) || {}; } catch (e) { this.verdicts = {}; }
         this.files.clear(); this.bytes = 0;
         for (const name of await this.fs.readdir(this.dir)) {
             if (!NAME_RE.test(name)) continue;
@@ -66,7 +69,25 @@ class PhotoStore {
         return { path: path.join(this.dir, name), mime: MIME[name.slice(name.lastIndexOf('.') + 1)] };
     }
 
-    // Снимок обратно в виде data:… (нужно, чтобы переслать фото модератору в Telegram)
+    // Снимок из формы → имя файла и байты (без записи на диск): по имени работает кэш проверки
+    refFor(dataUrl, maxOne = 2_000_000) {
+        const img = validateImage(dataUrl, maxOne);
+        if (!img.ok) return null;
+        const buf = Buffer.from(img.value.slice(img.value.indexOf(',') + 1), 'base64');
+        const name = 'p_' + crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32) + '.' + EXT[img.mime];
+        return { ref: '/api/photo/' + name, name, buf };
+    }
+
+    // Кэш проверки фото по sha256 содержимого: одинаковый снимок не гоняем через модель повторно
+    verdictByName(name) { return this.verdicts[name] || null; }
+    verdictByRef(ref) { const m = this.isRef(ref) ? REF_RE.exec(ref) : null; return m ? this.verdictByName(m[1]) : null; }
+    setVerdict(name, v) {
+        if (!name || !v) return;
+        this.verdicts[name] = { verdict: v.verdict, score: Math.round((v.score || 0) * 1000) / 1000, at: this.now() };
+        const keys = Object.keys(this.verdicts);
+        if (keys.length > 20000) delete this.verdicts[keys[0]];
+        try { this.fs.writeFile(this.verdictFile, JSON.stringify(this.verdicts)).catch(() => {}); } catch (e) {}
+    }
     async dataUrl(ref) {
         const m = this.isRef(ref) ? REF_RE.exec(ref) : null;
         const f = m ? this.fileOf(m[1]) : null;

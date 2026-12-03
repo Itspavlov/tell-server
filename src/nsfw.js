@@ -142,6 +142,21 @@ function createNsfwChecker({ cfg = {}, logger = console, classify = null, timeou
         }
     }
 
+    // Самопроверка: прогоняем реальный чистый снимок (224×224 серый), результат кэшируем на 6 часов
+    let lastSelf = { at: 0, verdict: 'not_run', score: 0, reason: '' };
+    async function selfTest(force) {
+        if (!force && lastSelf.at && Date.now() - lastSelf.at < 6 * 3600 * 1000) return lastSelf.verdict;
+        let r = { verdict: 'pending', score: 0, reason: 'self_error' };
+        try {
+            const w = 224, h = 224, data = Buffer.alloc(w * h * 4);
+            for (let i = 0; i < data.length; i += 4) { data[i] = 180; data[i + 1] = 190; data[i + 2] = 200; data[i + 3] = 255; }
+            const jpg = require('jpeg-js').encode({ data, width: w, height: h }, 80).data;
+            r = await run(Buffer.from(jpg));
+        } catch (e) { r = { verdict: 'pending', score: 0, reason: 'self_error' }; }
+        lastSelf = { at: Date.now(), verdict: r.verdict, score: r.score || 0, reason: r.reason || '' };
+        return lastSelf.verdict;
+    }
+
     return {
         BLOCK_SCORE,
         SOFT_SCORE,
@@ -149,8 +164,11 @@ function createNsfwChecker({ cfg = {}, logger = console, classify = null, timeou
         get unavailable() { return unavailable; },
         // Статус для /healthz: загружена ли модель
         status() { return model ? 'ok' : (unavailable ? 'unavailable' : 'not_loaded'); },
+        // Самопроверка: реальный прогон на встроенном чистом снимке (кэш 6 часов)
+        selfTest,
+        get lastSelfTest() { return lastSelf; },
         // Прогрев на старте сервера: чтобы первая публикация не ждала загрузку модели
-        async warmup() { try { await loadModel(); } catch (e) {} return this.status(); },
+        async warmup() { try { await loadModel(); await selfTest(true); } catch (e) {} return this.status(); },
         // Проверка с ограничением по времени: не успели — pending (не публикуем сразу)
         async check(buf) {
             if (!Buffer.isBuffer(buf) || !buf.length) return { verdict: 'pending', score: 0, reason: 'empty' };
