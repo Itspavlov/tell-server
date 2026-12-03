@@ -93,6 +93,10 @@ server() {
   if [ -f /etc/tell/env ] && ! grep -q '^NSFW_MODEL=' /etc/tell/env; then
     echo "NSFW_MODEL=/opt/tell/models/nsfw" >> /etc/tell/env && echo "nsfw: NSFW_MODEL добавлен в /etc/tell/env"
   fi
+  # Все новые карточки — на ручную модерацию: старый MODERATION_ALL=0 в env больше не действует
+  if [ -f /etc/tell/env ] && grep -q '^MODERATION_ALL=' /etc/tell/env; then
+    sed -i '/^MODERATION_ALL=/d' /etc/tell/env && echo "env: MODERATION_ALL убран — включена ручная модерация"
+  fi
   systemctl restart tell; local i ok=0
   for i in 1 2 3 4 5 6 7 8 9 10; do sleep 2; curl -fsS -m 5 http://127.0.0.1:3000/readyz >/dev/null 2>&1 && { ok=1; break; }; done
   if [ $ok = 1 ]; then echo "OK сервер $sha"; echo "$sha" > "$SNAP/current.txt"
