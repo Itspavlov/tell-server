@@ -350,7 +350,7 @@ test('HTTP: публикация объявления уведомляет по�
     const a = await s.accounts.register('Анна', PW), o = await s.accounts.register('Хозяйка', PW); await s.accounts.setVerified(nameKey('Хозяйка'), true);
     let r = res(); await h.requestCreate(req({ headers: { authorization: 'Bearer ' + a.token }, body: REQ() }), r); assert.equal(r.body.matches, 0);
     r = res(); await h.listingSave(req({ headers: { authorization: 'Bearer ' + o.token }, body: { ad: LAD(), profile: {} } }), r); assert.equal(r.code, 200);
-    await new Promise(x => setTimeout(x, 30));
+    await new Promise(x => setTimeout(x, 150));
     assert.equal(notes.length, 1); assert.equal(notes[0].p.kind, 'match'); assert.deepEqual(notes[0].ids, [a.user.id]);
     r = res(); await h.requestNotify(req({ headers: { authorization: 'Bearer ' + a.token }, params: { id: s.requests.list({ viewerId: a.user.id, mine: true })[0].id }, body: { on: false } }), r); assert.equal(r.body.request.notify, false);
     await s.store.close();

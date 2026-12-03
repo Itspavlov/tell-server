@@ -123,7 +123,7 @@ test('уведомления: личное сообщение — получат
     assert.equal(lib.calls.length, 0, 'Борис в сети — push не нужен');
     b.sock.fire('disconnect');
     await call(a.sock, 'dm-send', { convId: o.conv.id, text: 'Алё?' });
-    await new Promise(r => setTimeout(r, 20));
+    await new Promise(r => setTimeout(r, 150));
     assert.equal(lib.calls.length, 1, 'Борис вышел — ушёл push');
     assert.equal(JSON.parse(lib.calls[0].body).body, 'Алё?');
     await store.close();

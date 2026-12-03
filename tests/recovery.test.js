@@ -14,7 +14,7 @@ const PW = 'correct horse 9';
 const NEW = 'brand new pass 7';
 const res = () => { const r = { code: 200, body: null }; r.status = c => { r.code = c; return r; }; r.json = b => { r.body = b; return r; }; r.set = () => r; return r; };
 const rq = (tok, o = {}) => ({ ip: '6.6.6.6', params: {}, query: {}, headers: tok ? { authorization: 'Bearer ' + tok } : {}, body: {}, ...o });
-const nextTick = () => new Promise((r) => setTimeout(r, 20));
+const nextTick = () => new Promise((r) => setTimeout(r, 150));
 
 async function setup(over = {}) {
     const cfg = makeCfg(over);

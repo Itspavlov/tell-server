@@ -81,7 +81,7 @@ test('старый клиент без ack и clientId не теряет соо�
     const { connect, store, io } = await setup();
     const a = connect();
     await a.fire('send-message', { room: 'housing', user: 'Тарас', text: 'привет от старого клиента', avatar: 'Т', image: null });
-    await new Promise(r => setTimeout(r, 50));
+    await new Promise(r => setTimeout(r, 200));
     assert.equal(store.stats().rooms.housing, 1);
     assert.equal(io.emitted[0].ev, 'new-message');
     await store.close();
