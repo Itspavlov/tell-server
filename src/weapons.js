@@ -38,6 +38,12 @@ function createWeaponChecker({ cfg = {}, logger = console, detect = null, timeou
                 try { ort = require('onnxruntime-node'); }
                 catch (e) { unavailable = true; logger.warn?.('weapons: onnxruntime-node не установлен — фото пойдут на модерацию'); return null; }
                 names = fs.readFileSync(path.join(dir, 'names.txt'), 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                // порядок классов должен совпадать с моделью: если в списке нет ни одного класса оружия — файл не тот
+                if (!names.some(n => WEAPON_WORDS.test(n))) {
+                    unavailable = true;
+                    logger.error?.('weapons: в names.txt нет классов оружия — проверьте порядок/файл классов');
+                    return null;
+                }
                 session = await ort.InferenceSession.create(path.join(dir, 'model.onnx'));
                 logger.info?.(`weapons: модель загружена (${names.length} классов)`);
                 return session;
@@ -109,9 +115,28 @@ function createWeaponChecker({ cfg = {}, logger = console, detect = null, timeou
         return boxes;
     }
 
+    // Самопроверка: прогон нейтрального снимка (224×224 серый). ok — детектор работает и оружия не видит.
+    let lastSelf = { at: 0, verdict: 'not_run', score: 0, reason: '' };
+    async function selfTest(force) {
+        if (!force && lastSelf.at && Date.now() - lastSelf.at < 6 * 3600 * 1000) return lastSelf.verdict;
+        let r = { verdict: 'pending', score: 0, reason: 'self_error' };
+        try {
+            const w = 224, h = 224, data = Buffer.alloc(w * h * 4);
+            for (let i = 0; i < data.length; i += 4) { data[i] = 180; data[i + 1] = 190; data[i + 2] = 200; data[i + 3] = 255; }
+            const jpg = require('jpeg-js').encode({ data, width: w, height: h }, 80).data;
+            r = await run(Buffer.from(jpg));
+        } catch (e) { r = { verdict: 'pending', score: 0, reason: 'self_error' }; }
+        lastSelf = { at: Date.now(), verdict: r.verdict, score: r.score || 0, reason: r.reason || '' };
+        if (r.reason === 'error' || r.reason === 'self_error') return 'fail';
+        if (r.reason === 'no_model') return 'unavailable';
+        return r.verdict;                                   // ok | blocked | pending
+    }
+
     return {
         DEFAULT_THRESHOLD,
         decide,
+        selfTest,
+        get lastSelfTest() { return lastSelf; },
         get unavailable() { return unavailable; },
         status() { return session ? 'ok' : (unavailable ? 'unavailable' : 'not_loaded'); },
         async check(buf) {

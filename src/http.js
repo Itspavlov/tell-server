@@ -48,7 +48,12 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
 
     async function healthz(req, res) {
         const check = nsfw ? await nsfw.selfTest(false) : 'off';     // реальный прогон на тестовом снимке (кэш 6 ч)
-        res.json({ ok: true, nsfw: nsfw ? nsfw.status() : 'off', nsfwCheck: check });
+        const wcheck = weapons ? await weapons.selfTest(false) : 'off';
+        res.json({
+            ok: true,
+            nsfw: nsfw ? nsfw.status() : 'off', nsfwCheck: check,
+            weapons: weapons ? weapons.status() : 'off', weaponsCheck: wcheck
+        });
     }
 
     function readyz(req, res) {
