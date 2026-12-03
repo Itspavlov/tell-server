@@ -77,6 +77,7 @@ server() {
   cd "$SRV_SRC" || fail "нет $SRV_SRC"
   git fetch -q origin main && git reset -q --hard origin/main || fail "git"
   local sha; sha=$(git rev-parse --short HEAD)
+  mkdir -p "$SRV_ROOT/models"
   tar -C "$SRV_ROOT" -czf "$SNAP/prev.tgz" src server.js package.json package-lock.json scripts models 2>/dev/null || fail "снимок прошлой версии"
   local pkgold; pkgold=$(cat "$SRV_ROOT/package.json" "$SRV_ROOT/package-lock.json" 2>/dev/null | sha1sum | cut -d' ' -f1)
   cp -r src scripts models "$SRV_ROOT/" 2>/dev/null || cp -r src scripts "$SRV_ROOT/"
