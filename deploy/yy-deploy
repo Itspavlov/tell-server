@@ -77,6 +77,15 @@ server() {
   cd "$SRV_SRC" || fail "нет $SRV_SRC"
   git fetch -q origin main && git reset -q --hard origin/main || fail "git"
   local sha; sha=$(git rev-parse --short HEAD)
+  # Диагностика и восстановление nginx: если HTTPS принимает соединение, но не отвечает,
+  # reload не помогает — нужен полный перезапуск.
+  echo "nginx: состояние $(systemctl is-active nginx 2>/dev/null)"
+  ss -ltnp 2>/dev/null | grep -E ':(80|443)\b' | head -6
+  if nginx -t >/dev/null 2>&1; then
+    systemctl restart nginx && echo "nginx: перезапущен" || echo "nginx: перезапуск не удался"
+  else
+    echo "nginx: конфиг не проходит проверку — перезапуск пропущен"; nginx -t 2>&1 | tail -5
+  fi
   mkdir -p "$SRV_ROOT/models"
   tar -C "$SRV_ROOT" -czf "$SNAP/prev.tgz" src server.js package.json package-lock.json scripts models 2>/dev/null || fail "снимок прошлой версии"
   local pkgold; pkgold=$(cat "$SRV_ROOT/package.json" "$SRV_ROOT/package-lock.json" 2>/dev/null | sha1sum | cut -d' ' -f1)
