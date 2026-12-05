@@ -11,31 +11,74 @@ const REASON = { spam: 'спам', scam: 'мошенничество', abuse: '�
 const KIND = { listing: 'объявление', request: 'запрос',  service: 'услуга', review: 'отзыв', message: 'сообщение', user: 'профиль' };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 
-function createTelegram({ token = '', chatId = '', secret = '', fetchImpl = (typeof fetch === 'function' ? fetch : null), logger = console, base = 'https://api.telegram.org', siteUrl = 'https://yugiyugi.ru' } = {}) {
+function createTelegram({ token = '', chatId = '', secret = '', fetchImpl = (typeof fetch === 'function' ? fetch : null), logger = console, base = 'https://api.telegram.org', siteUrl = 'https://yugiyugi.ru', minGap = 1000, timeoutMs = 15000 } = {}) {
     const site = String(siteUrl || '').replace(/\/+$/, '');
     const on = !!(token && chatId && secret && fetchImpl);
-    async function call(method, body) {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Telegram не любит всплески: на пачку сообщений отвечает 429 и часть уведомлений теряется.
+    // Поэтому отправляем по одному с небольшой паузой, а на 429 ждём retry_after и повторяем.
+    const queue = [];
+    let pumping = false, lastAt = 0;
+    const seen = { total: 0, sent: 0, failed: 0, retries: 0 };
+    function enqueue(fn) {
+        return new Promise((resolve) => { queue.push({ fn, resolve }); pump(); });
+    }
+    async function pump() {
+        if (pumping) return;
+        pumping = true;
+        while (queue.length) {
+            const job = queue.shift();
+            let out = null;
+            try { out = await job.fn(); } catch (e) { logger.warn?.(`telegram queue: ${e && e.message}`); }
+            job.resolve(out);
+            if (out && out.ok) seen.sent++; else seen.failed++;
+            const wait = Math.max(0, minGap - (Date.now() - lastAt));
+            if (queue.length && wait) await sleep(wait);
+            lastAt = Date.now();
+        }
+        pumping = false;
+    }
+    // Один сетевой вызов с таймаутом и повторами на 429
+    async function send(run) {
         if (!on) return null;
+        seen.total++;
+        return enqueue(async () => {
+            for (let attempt = 0; attempt < 3; attempt++) {
+                const r = await run();
+                const retry = r && r.ok === false && r.error_code === 429 ? Number((r.parameters && r.parameters.retry_after) || 0) : 0;
+                if (!retry) return r;
+                seen.retries++;
+                await sleep(Math.min(90, Math.max(1, retry)) * 1000);
+            }
+            return null;
+        });
+    }
+    async function fetchWithTimeout(url, options) {
+        if (typeof AbortController === 'undefined') return fetchImpl(url, options);
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), timeoutMs);
+        try { return await fetchImpl(url, { ...options, signal: ctrl.signal }); }
+        finally { clearTimeout(t); }
+    }
+    async function rawCall(method, body) {
         try {
-            const r = await fetchImpl(`${base}/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const r = await fetchWithTimeout(`${base}/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
             return await r.json();
         } catch (e) { logger.warn?.(`telegram ${method}: ${e && e.message}`); return null; }
     }
-    async function callPhoto(fields, dataUrl) {
-        if (!on) return null;
+    async function rawPhoto(fields, dataUrl) {
         try {
             const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+\/=]+)$/.exec(String(dataUrl || ''));
             if (!m || typeof FormData === 'undefined' || typeof Blob === 'undefined') return null;
             const fd = new FormData();
             for (const [k, v] of Object.entries(fields)) fd.append(k, typeof v === 'string' ? v : JSON.stringify(v));
             fd.append('photo', new Blob([Buffer.from(m[2], 'base64')], { type: m[1] }), 'photo.jpg');
-            const r = await fetchImpl(`${base}/bot${token}/sendPhoto`, { method: 'POST', body: fd });
+            const r = await fetchWithTimeout(`${base}/bot${token}/sendPhoto`, { method: 'POST', body: fd });
             return await r.json();
         } catch (e) { logger.warn?.(`telegram sendPhoto: ${e && e.message}`); return null; }
     }
     // Альбом из 2–10 фото одним сообщением; подпись — у первого фото
-    async function callAlbum(chat, dataUrls, caption) {
-        if (!on) return null;
+    async function rawAlbum(chat, dataUrls, caption) {
         try {
             const files = [];
             for (const u of dataUrls) {
@@ -47,13 +90,19 @@ function createTelegram({ token = '', chatId = '', secret = '', fetchImpl = (typ
             fd.append('chat_id', String(chat));
             fd.append('media', JSON.stringify(files.slice(0, 10).map((f, i) => ({ type: 'photo', media: 'attach://p' + i, ...(i === 0 ? { caption, parse_mode: 'HTML' } : {}) }))));
             files.slice(0, 10).forEach((f, i) => fd.append('p' + i, new Blob([f.buf], { type: f.type }), 'p' + i + '.jpg'));
-            const r = await fetchImpl(`${base}/bot${token}/sendMediaGroup`, { method: 'POST', body: fd });
+            const r = await fetchWithTimeout(`${base}/bot${token}/sendMediaGroup`, { method: 'POST', body: fd });
             return await r.json();
         } catch (e) { logger.warn?.(`telegram sendMediaGroup: ${e && e.message}`); return null; }
     }
+    // Все отправки идут через очередь
+    const call = (method, body) => send(() => rawCall(method, body));
+    const callPhoto = (fields, dataUrl) => send(() => rawPhoto(fields, dataUrl));
+    const callAlbum = (chat, dataUrls, caption) => send(() => rawAlbum(chat, dataUrls, caption));
     return {
         enabled: () => on,
         chatId: () => String(chatId),
+        // сколько сообщений в очереди и сколько ушло/не ушло — видно в healthz
+        stats: () => ({ pending: queue.length, ...seen }),
         checkSecret(given) {
             const a = Buffer.from(String(given || '')), b = Buffer.from(String(secret));
             return on && a.length === b.length && crypto.timingSafeEqual(a, b);

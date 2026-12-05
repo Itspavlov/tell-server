@@ -2,7 +2,7 @@
 // Панель модерации. Весь пользовательский текст выводится через textContent — HTML из чатов не исполняется.
 (function () {
     const app = document.getElementById('app');
-    const ROOMS = [['housing', 'Жильё · все'], ['housing-apartment', 'Жильё · квартиры'], ['housing-house', 'Жильё · дома'], ['housing-hotel', 'Жильё · отели'], ['housing-room', 'Жильё · комнаты'], ['housing-guest', 'Жильё · гостевые'], ['work', 'Работа'], ['market', 'Продам/Отдам'], ['trips', 'Поездки']];
+    const ROOMS = [['housing', 'Жильё · все'], ['housing-apartment', 'Жильё · квартиры'], ['housing-house', 'Жильё · дома'], ['housing-hotel', 'Жильё · отели'], ['housing-room', 'Жильё · комнаты'], ['housing-guest', 'Жильё · гостевые'], ['work', 'Работа'], ['trips', 'Поездки']];
     // Токен запоминается на этом устройстве (localStorage) на 30 дней — вводить его каждый раз не нужно.
     const KEEP_DAYS = 30;
     function loadToken() {
@@ -37,7 +37,7 @@
     const fmt = (ts) => ts ? new Date(ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
     function toast(t) { const n = el('div', { class: 'toast' }, t); document.body.append(n); setTimeout(() => n.remove(), 2200); }
     // картинка: встроенная (data:…) или файл фото с этого же сервера (/api/photo/…)
-    const safeImg = (s) => typeof s === 'string' && (/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s) || /^\/api\/photo\/p_[0-9a-f]{32}\.(jpg|png|webp|gif)$/.test(s)) ? s : '';
+    const safeImg = (s) => typeof s === 'string' && (/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s) || /^\/api\/photo\/p_[0-9a-f]{32}\.(jpg|png|webp|gif)$/.test(s) || /^\/api\/media\/[a-z]{2}_[0-9a-zA-Z]{6,}$/.test(s)) ? s : '';
 
     async function api(method, path, body) {
         let res;
@@ -112,7 +112,7 @@
     const NAV = [
         ['Главное', [['overview', 'Обзор']]],
         ['Люди', [['verify', 'Верификация'], ['users', 'Пользователи'], ['reports', 'Жалобы']]],
-        ['Контент', [['listings', 'Объявления'], ['requests', 'Ищу / Предлагаю'], ['services', 'Готовые услуги'], ['dviz', 'Сейчас ищут'], ['reviews', 'Отзывы'], ['chats', 'Чаты']]],
+        ['Контент', [['listings', 'Объявления'], ['requests', 'Ищу / Предлагаю'], ['services', 'Готовые услуги'], ['reviews', 'Отзывы'], ['chats', 'Чаты']]],
         ['Сайт', [['hero', 'Шапка сайта'], ['afisha', 'Афиша на главной'], ['weather', 'Погода']]],
         ['Система', [['audit', 'Журнал']]]
     ];
@@ -134,7 +134,7 @@
             el('aside', { class: 'side' }, el('div', { class: 'brand' }, el('span', { class: 'logo' }, 'YG'), el('b', {}, 'Модерация')), nav,
                 el('button', { class: 'btn ghost wide', onclick: () => logout() }, 'Выйти')),
             el('main', { class: 'main' }, el('h2', { class: 'page-title' }, title), body)));
-        const views = { overview: vOverview, verify: vVerify, users: vUsers, chats: vChats, listings: vListings, requests: vRequests, dviz: vDviz, reports: vReports, reviews: vReviews, services: vServices, hero: vHero, afisha: vAfisha, weather: vWeather, audit: vAudit };
+        const views = { overview: vOverview, verify: vVerify, users: vUsers, chats: vChats, listings: vListings, requests: vRequests, reports: vReports, reviews: vReviews, services: vServices, hero: vHero, afisha: vAfisha, weather: vWeather, audit: vAudit };
         run(body, views[tab]);
         refreshCounts();
         const on = nav.querySelector('.nav-item.on'); if (on && on.scrollIntoView) on.scrollIntoView({ inline: 'center', block: 'nearest' });
@@ -275,10 +275,11 @@
             const rows = d.listings.filter(l => !t || [l.title, l.ownerName, l.location, l.phone].some(x => String(x || '').toLowerCase().includes(t)));
             list.replaceChildren(...(rows.length ? rows.map(l => {
                 const img = safeImg(l.thumb);
-                return el('div', { class: 'card item' }, img ? el('img', { class: 'thumb', src: img, alt: '' }) : el('div', { class: 'thumb' }),
-                    el('div', { class: 'grow' }, el('b', {}, l.title || '(без названия)'), el('div', {}, l.price || ''), el('div', { class: 'mut' }, l.location || ''),
+                return el('div', { class: 'card item' }, img ? el('img', { class: 'thumb', src: img, alt: '', onclick: () => openListing(l.id) }) : el('div', { class: 'thumb' }),
+                    el('div', { class: 'grow' }, el('b', { class: 'click', onclick: () => openListing(l.id) }, l.title || '(без названия)'), el('div', {}, l.price || ''), el('div', { class: 'mut' }, l.location || ''),
                         el('div', { class: 'mut' }, 'Хозяин: ' + l.ownerName + (l.phone ? ' · ' + l.phone : '') + ' · ' + fmt(l.created) + ' · фото: ' + l.photos)),
                     el('div', { class: 'actions' },
+                        el('button', { class: 'btn', onclick: () => openListing(l.id) }, 'Открыть'),
                         el('button', { class: 'btn acc', onclick: () => asUser(l.ownerName) }, 'Войти как'),
                         el('button', { class: 'btn bad', onclick: () => guarded('Удалить объявление «' + (l.title || '') + '»?', () => api('DELETE', '/listings/' + encodeURIComponent(l.id)), 'Удалено', true, 'Удалить') }, 'Удалить'),
                         el('button', { class: 'btn', onclick: () => guarded('Заблокировать «' + l.ownerName + '» и снять проверку?', async () => { await api('POST', '/verify', { name: l.ownerName, verified: false }); await api('POST', '/ban', { name: l.ownerName, banned: true }); }, 'Хозяин заблокирован', false, 'Заблокировать') }, 'Заблокировать хозяина')));
@@ -309,13 +310,14 @@
                 const meta = [r.city, r.district, r.dateFrom ? r.dateFrom + (r.dateTo ? ' — ' + r.dateTo : '') : '', r.guests ? r.guests + ' гост.' : '', money(r.budget)].filter(Boolean).join(' · ');
                 return el('div', { class: 'card item' }, initial(r.ownerName),
                     el('div', { class: 'grow' },
-                        el('div', { class: 'head' }, el('b', {}, r.ownerName), el('span', { class: 'pill ' + (r.kind === 'offer' ? 'ok' : '') }, r.kind === 'offer' ? 'Предлагает' : 'Ищет'),
+                        el('div', { class: 'head' }, el('b', { class: 'click', onclick: () => openRequest(r.id) }, r.ownerName), el('span', { class: 'pill ' + (r.kind === 'offer' ? 'ok' : '') }, r.kind === 'offer' ? 'Предлагает' : 'Ищет'),
                             el('span', { class: 'pill' }, SECTIONS[r.section] || r.section),
                             r.status !== 'active' ? el('span', { class: 'pill bad' }, r.status === 'expired' ? 'истёк' : r.status) : null),
                         el('div', {}, what), meta ? el('div', { class: 'mut' }, meta) : null,
                         r.text ? el('div', { class: 'msg' }, r.text) : null,
                         el('div', { class: 'mut' }, fmt(r.created) + (r.offers ? ' · предложений: ' + r.offers : ''))),
                     el('div', { class: 'actions' },
+                        el('button', { class: 'btn', onclick: () => openRequest(r.id) }, 'Открыть'),
                         el('button', { class: 'btn acc', onclick: () => asUser(r.ownerName) }, 'Войти как'),
                         el('button', { class: 'btn bad', onclick: () => guarded('Удалить карточку «' + (what || 'запрос') + '» автора ' + r.ownerName + '? Автор получит уведомление.', () => api('DELETE', '/requests/' + encodeURIComponent(r.id)), 'Карточка удалена', true, 'Удалить') }, 'Удалить')));
             }) : [empty(d.requests.length ? 'Ничего не нашлось' : 'Карточек «Ищу» пока нет')]));
@@ -327,7 +329,7 @@
 
     // ---------- Жалобы: на материалы (объявления, готовые услуги, «Сейчас ищут», запросы, сообщения, профили) и на личные сообщения ----------
     const REASONS = { spam: 'Спам', scam: 'Мошенничество', abuse: 'Оскорбления', adult: 'Неприемлемое', other: 'Другое' };
-    const KIND_RU = { listing: 'Объявление', request: 'Запрос «Ищу»', dviz: 'Сейчас ищут', service: 'Готовая услуга', review: 'Отзыв', message: 'Сообщение в комнате', user: 'Профиль' };
+    const KIND_RU = { listing: 'Объявление', request: 'Запрос «Ищу»', service: 'Готовая услуга', review: 'Отзыв', message: 'Сообщение в комнате', user: 'Профиль' };
     async function vReports(body) {
         const [d, c] = await Promise.all([api('GET', '/reports'), api('GET', '/content-reports')]);
         counts.reports = d.reports.length + c.reports.length; renderBadges();
@@ -372,25 +374,96 @@
         if (!d.services.length) { body.replaceChildren(empty('Готовых услуг пока нет')); return; }
         body.replaceChildren(...d.services.map(x => el('div', { class: 'card item' }, initial(x.ownerName),
             el('div', { class: 'grow' },
-                el('div', { class: 'head' }, el('b', {}, x.title), el('span', { class: 'pill' }, x.price ? x.price + ' ₽' : 'без цены')),
+                el('div', { class: 'head' }, el('b', { class: 'click', onclick: () => openService(x.id) }, x.title), el('span', { class: 'pill' }, x.price ? x.price + ' ₽' : 'без цены')),
                 el('div', { class: 'mut' }, x.ownerName + ' · ' + (x.city || '') + ' · фото: ' + x.photos + ' · ' + fmt(x.created))),
             el('div', { class: 'actions' },
+                el('button', { class: 'btn', onclick: () => openService(x.id) }, 'Открыть'),
                 el('button', { class: 'btn acc', onclick: () => asUser(x.ownerName) }, 'Войти как'),
                 el('button', { class: 'btn bad', onclick: () => guarded('Удалить готовую услугу?', () => api('DELETE', '/services/' + encodeURIComponent(x.id)), 'Карточка удалена', true, 'Удалить') }, 'Удалить')))));
     }
 
-    // ---------- Сейчас ищут ----------
-    async function vDviz(body) {
-        const d = await api('GET', '/dviz');
-        if (!d.events.length) { body.replaceChildren(empty('Карточек «Сейчас ищут» пока нет')); return; }
-        body.replaceChildren(...d.events.map(x => el('div', { class: 'card item' }, initial(x.ownerName),
-            el('div', { class: 'grow' },
-                el('div', { class: 'head' }, el('b', {}, x.title), x.active ? el('span', { class: 'pill ok' }, 'идёт') : el('span', { class: 'pill' }, 'закончился')),
-                el('div', { class: 'mut' }, [x.ownerName, x.when ? x.when.replace('T', ' ') : 'без времени', x.place].filter(Boolean).join(' · ')),
-                el('div', { class: 'mut' }, 'Откликов: ' + x.joins + ' · комментариев: ' + x.comments + ' · фото: ' + x.photos + ' · ' + fmt(x.created))),
-            el('div', { class: 'actions' },
-                el('button', { class: 'btn acc', onclick: () => asUser(x.ownerName) }, 'Войти как'),
-                el('button', { class: 'btn bad', onclick: () => guarded('Удалить карточку «' + x.title + '» автора ' + x.ownerName + '?', () => api('DELETE', '/dviz/' + encodeURIComponent(x.id)), 'Карточка удалена', true, 'Удалить') }, 'Удалить')))));
+    // ---------- Просмотр карточки целиком: все фото и подробности ----------
+    function modal(title, ...kids) {
+        const close = () => overlay.remove();
+        const overlay = el('div', { class: 'modal', onclick: (e) => { if (e.target === overlay) close(); } },
+            el('div', { class: 'modal-box' },
+                el('div', { class: 'modal-head' }, el('b', {}, title), el('button', { class: 'btn ghost', onclick: close }, 'Закрыть')),
+                el('div', { class: 'modal-body' }, ...kids)));
+        document.body.append(overlay);
+        return overlay;
+    }
+    function gallery(urls) {
+        const list = (urls || []).map(safeImg).filter(Boolean);
+        if (!list.length) return el('p', { class: 'mut' }, 'Фотографий нет');
+        return el('div', { class: 'gal' }, ...list.slice(0, 12).map((u) => {
+            const img = el('img', { class: 'gal-i', src: u, alt: '', loading: 'lazy' });
+            img.addEventListener('click', () => img.classList.toggle('big'));
+            return img;
+        }));
+    }
+    function rows(pairs) {
+        const box = el('div', { class: 'rows' });
+        for (const [k, v] of pairs) {
+            const text = v == null ? '' : String(v).trim();
+            if (!text || text === '0') continue;
+            box.append(el('div', { class: 'row' }, el('span', { class: 'mut' }, k), el('span', {}, text)));
+        }
+        return box;
+    }
+    // Человеческие названия для деталей карточки
+    const TYPE_RU = { rent: 'Аренда', sale: 'Продажа' };
+    const CAT_RU = { apartment: 'Квартира', house: 'Дом', hotel: 'Отель', room: 'Комната', guest: 'Гостевой дом' };
+    const TAG_RU = { sea: 'Морские прогулки', tours: 'Экскурсии', active: 'Активный отдых', kids: 'Для детей', show: 'Шоу и праздники', food: 'Еда и напитки', other: 'Другое' };
+
+    async function openListing(id) {
+        const d = await api('GET', '/listings/' + encodeURIComponent(id));
+        const l = d.listing || {};
+        const units = (l.units || []).length
+            ? [el('h4', { class: 'sec' }, 'Варианты (' + l.units.length + ')'), ...l.units.map((u) => el('div', { class: 'card' },
+                el('b', {}, u.name || 'Вариант'),
+                el('div', { class: 'mut' }, [u.price, u.guests ? 'до ' + u.guests + ' гост.' : '', u.rooms, (u.busy || []).length ? 'занято дат: ' + u.busy.length : ''].filter(Boolean).join(' · ')),
+                gallery(u.photos), u.description ? el('p', { class: 'msg' }, u.description) : null))]
+            : [];
+        modal('Объявление · ' + (l.title || '—'),
+            gallery(l.photos),
+            rows([
+                ['Цена', l.price], ['Адрес', l.location], ['Тип', TYPE_RU[l.type] || l.type], ['Категория', CAT_RU[l.category] || l.category],
+                ['Хозяин', (l.ownerName || '') + (l.verified ? ' · проверен' : ' · не проверен')],
+                ['Статус', l.status === 'active' ? 'в ленте' : l.status === 'archived' ? 'снято с ленты' : l.status],
+                ['Создано', fmt(l.created)], ['Обновлено', fmt(l.updated)], ['В ленте до', fmt(l.expires)],
+                ['Занятые даты', (l.busy || []).join(', ')], ['Удобства', (l.amenities || []).join(', ').replace(/\bwifi\b/gi, 'Wi-Fi')],
+                ['Условия', (l.terms || []).map((t) => t.l + ': ' + t.v).join(' · ')],
+                ['Правила', (l.rules || []).join(' · ')],
+                ['Точка на карте', l.coords ? l.coords.join(', ') : ''], ['ID', l.id]
+            ]),
+            l.description ? el('p', { class: 'msg' }, l.description) : null, ...units);
+    }
+    async function openRequest(id) {
+        const d = await api('GET', '/requests/' + encodeURIComponent(id));
+        const r = d.request || {};
+        modal('Карточка · ' + (r.title || (r.kind === 'offer' ? 'Предлагаю' : 'Ищу')),
+            gallery(r.photos),
+            rows([
+                ['Автор', r.ownerName], ['Раздел', SECTIONS[r.section] || r.section],
+                ['Что', r.kind === 'offer' ? 'предлагает' : 'ищет'],
+                ['Город', r.city], ['Район', r.district],
+                ['Даты', r.dateFrom ? r.dateFrom + (r.dateTo ? ' — ' + r.dateTo : '') : ''],
+                ['Гостей', r.guests], ['Бюджет', money(r.budget)], ['Телефон', r.phone],
+                ['Статус', r.status], ['Создано', fmt(r.created)], ['Обновлено', fmt(r.updated)], ['ID', r.id]
+            ]),
+            r.text ? el('p', { class: 'msg' }, r.text) : null);
+    }
+    async function openService(id) {
+        const d = await api('GET', '/services/' + encodeURIComponent(id));
+        const s = d.service || {};
+        modal('Услуга · ' + (s.title || '—'),
+            gallery(s.photos),
+            rows([
+                ['Автор', s.ownerName], ['Категория', TAG_RU[s.tag] || s.tag], ['Город', s.city],
+                ['Цена', s.price ? s.price + ' ₽' + (s.unit ? ' / ' + s.unit : '') : ''],
+                ['Телефон', s.phone], ['Статус', s.status], ['Создано', fmt(s.created)], ['ID', s.id]
+            ]),
+            s.text ? el('p', { class: 'msg' }, s.text) : null);
     }
 
     // ---------- Афиша: главная, «Чем заняться сегодня?» ----------

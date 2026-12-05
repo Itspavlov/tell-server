@@ -57,8 +57,10 @@ test('заявка с фото: уходит модератору в Telegram, �
     r = res(); await s.h.verifySubmit(req({ headers: s.hdr, body: { kind: 'housing', photo: 'не фото' } }), r); assert.equal(r.code, 400);
     r = res(); await s.h.verifySubmit(req({ headers: s.hdr, body: { kind: 'housing', photo: PNG } }), r);
     assert.equal(r.code, 200); assert.equal(r.body.requests.housing, 'pending');
-    assert.ok(s.sent.some(x => x.url.endsWith('sendPhoto')));
-    assert.equal(s.verify.data.items[s.uid].housing.tg, 55);
+    // отправка в Telegram идёт в очереди и не задерживает ответ: ждём, пока сообщение реально уйдёт
+    const until = async (fn, ms = 5000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return true; await new Promise((ok) => setTimeout(ok, 50)); } return false; };
+    assert.ok(await until(() => s.sent.some(x => x.url.endsWith('sendPhoto'))), 'фото ушло модератору');
+    assert.ok(await until(() => s.verify.data.items[s.uid].housing.tg === 55), 'сообщение записано в заявке');
     // панель: в очереди имя, номер и вид, фото отдаётся отдельно
     r = res(); await s.h.adminVerifyRequests(req({ headers: ADM }), r);
     assert.equal(r.body.photos.length, 1);

@@ -53,7 +53,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             ok: true,
             moderationAll: !!(cfg && cfg.moderationAll === true),   // все новые карточки — на ручную модерацию?
             nsfw: nsfw ? nsfw.status() : 'off', nsfwCheck: check,
-            weapons: weapons ? weapons.status() : 'off', weaponsCheck: wcheck
+            weapons: weapons ? weapons.status() : 'off', weaponsCheck: wcheck,
+            telegram: telegram && telegram.enabled() && typeof telegram.stats === 'function' ? telegram.stats() : 'off'   // очередь отправки боту
         });
     }
 
@@ -284,11 +285,13 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (!r.ok) return res.status(r.code === 'STORE_UNAVAILABLE' || r.code === 'STORE_FULL' ? 503 : 400).json(r);
         res.json({ ok: true, requests: verify.status(u.id) });
         if (telegram && telegram.enabled()) {
-            try {
-                const sent = await telegram.notifyVerify({ userId: u.id, name: u.name, code, kind: b.kind, photo: b.photo });
-                const mid = sent && sent.ok && sent.result && sent.result.message_id;
-                if (Number.isInteger(mid)) await verify.attachMessage(u.id, b.kind, mid);
-            } catch (e) { logger.warn?.(`verify telegram: ${e && e.message}`); }
+            // Не ждём Telegram: пользователь не должен зависать, если бот занят или отвечает 429
+            telegram.notifyVerify({ userId: u.id, name: u.name, code, kind: b.kind, photo: b.photo })
+                .then((sent) => {
+                    const mid = sent && sent.ok && sent.result && sent.result.message_id;
+                    if (Number.isInteger(mid)) return verify.attachMessage(u.id, b.kind, mid);
+                })
+                .catch((e) => logger.warn?.(`verify telegram: ${e && e.message}`));
         }
     }
     // Общее решение по заявке (из панели и из Telegram): статус, удаление фото, уведомление человеку
@@ -1880,99 +1883,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({ ok: true, hero: r.hero });
     }
 
-    function dvizList(req, res) {
-        if (!dviz) return res.status(404).json({ error: 'Not found' });
-        const rl = limiters.history.hit(ipOf(req));
-        if (!rl.ok) return limited(res, rl);
-        const q = req.query || {};
-        let ownerId = typeof q.owner === 'string' ? q.owner.slice(0, 40) : '';
-        if (q.mine === '1') { const me = viewerOf(req); if (!me) return res.status(401).json({ ok: false, code: 'AUTH_REQUIRED', message: 'Нужно войти в аккаунт' }); ownerId = me; }
-        const me = viewerOf(req);
-        res.json({ ok: true, events: withOwner(q.mine === '1' ? dviz.list({ viewerId: me, ownerId }) : hideFor('dviz', dviz.list({ viewerId: me, ownerId }), me)) });
-    }
 
-    function dvizGet(req, res) {
-        if (!dviz) return res.status(404).json({ error: 'Not found' });
-        const rl = limiters.history.hit(ipOf(req));
-        if (!rl.ok) return limited(res, rl);
-        const e = dviz.get(req.params.id, viewerOf(req));
-        if (!e || hiddenFrom('dviz', e, reports && reports.isHidden('dviz', e.id) ? viewerOf(req) : null)) return dvizFail(res, { code: 'DVIZ_NOT_FOUND', message: 'Этот движ уже закончился или удалён' });
-        res.json({ ok: true, event: e });
-    }
-
-    async function dvizCreate(req, res) {
-        if (!dviz) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.dvizWrite.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        const r = await dviz.create(user, req.body);
-        if (!r.ok) return dvizFail(res, r);
-        await afterPublish(user);
-        if (io && typeof io.emit === 'function') io.emit('dviz-changed', { id: r.event.id });
-        res.json({ ok: true, event: r.event });
-    }
-
-    async function dvizDelete(req, res) {
-        if (!dviz) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.dvizWrite.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        const r = await dviz.remove(user, req.params.id);
-        if (!r.ok) return dvizFail(res, r);
-        if (io && typeof io.emit === 'function') io.emit('dviz-changed', { id: req.params.id, removed: true });
-        res.json({ ok: true });
-    }
-
-    async function dvizComment(req, res) {
-        if (!dviz) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.dvizTalk.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        const r = await dviz.comment(user, req.params.id, req.body && req.body.text, req.body && req.body.replyTo);
-        if (!r.ok) return dvizFail(res, r);
-        // комментарии без уведомлений: у получателя на карточке и на группе появляется счётчик новых
-        if (io && typeof io.emit === 'function') io.emit('dviz-changed', { id: req.params.id });
-        res.json({ ok: true, comment: r.comment, comments: r.event.comments });
-    }
-
-    async function dvizCommentDelete(req, res) {
-        if (!dviz) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.dvizTalk.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        const r = await dviz.removeComment(user, req.params.id, req.params.cid);
-        if (!r.ok) return dvizFail(res, r);
-        if (io && typeof io.emit === 'function') io.emit('dviz-changed', { id: req.params.id });
-        res.json({ ok: true });
-    }
-
-    async function dvizJoin(req, res) {
-        if (!dviz) return res.status(404).json({ error: 'Not found' });
-        const user = needUser(req, res); if (!user) return;
-        const rl = limiters.dvizTalk.hit(user.id);
-        if (!rl.ok) return limited(res, rl);
-        const r = await dviz.toggleJoin(user, req.params.id);
-        if (!r.ok) return dvizFail(res, r);
-        if (r.joined && notifier && r.ownerId) notifier.notify([r.ownerId], { kind: 'dviz', title: 'Новый отклик на движ', body: user.name + ' идёт на «' + trunc(r.title, 50) + '»', open: 'dviz:' + req.params.id, tag: 'dviz:' + req.params.id });
-        if (io && typeof io.emit === 'function') io.emit('dviz-changed', { id: req.params.id });
-        res.json({ ok: true, joined: r.joined, joins: r.event.joins });
-    }
-
-    async function adminDviz(req, res) {
-        if (!dviz) return res.status(404).json({ error: 'Not found' });
-        if (!(await requireAdmin(req, res, 'view_dviz', {}))) return;
-        res.json({ ok: true, events: dviz.listAll() });
-    }
-
-    async function adminDvizDelete(req, res) {
-        if (!dviz) return res.status(404).json({ error: 'Not found' });
-        if (!(await requireAdmin(req, res, 'delete_dviz', { id: trunc(req.params.id, 40) }))) return;
-        const r = await dviz.remove(null, req.params.id, { admin: true });
-        if (!r.ok) return dvizFail(res, r);
-        await admin.audit('delete_dviz', { id: trunc(req.params.id, 40), owner: trunc(r.event.ownerName, 40), title: trunc(r.event.title, 60), ip: ipOf(req) });
-        if (io && typeof io.emit === 'function') io.emit('dviz-changed', { id: req.params.id, removed: true });
-        res.json({ ok: true });
-    }
     // Все объявления хозяина, включая снятые с ленты («Мои публикации»)
     function listingsMine(req, res) {
         if (!listings) return res.status(404).json({ error: 'Not found' });
@@ -2048,6 +1959,51 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.json({ ok: true });
     }
 
+    // ---------- карточка целиком для модератора: все фото и подробности ----------
+    const adminPhotoUrl = (v) => (/^\/api\/photo\/p_[0-9a-f]{32}\.(?:jpg|png|webp|gif)$/i.test(String(v || '')) ? String(v) : '');
+    const adminMediaUrl = (id) => (/^[a-z]{2}_[0-9a-zA-Z]{6,}$/.test(String(id || '')) ? '/api/media/' + id : '');
+
+    async function adminListingDetail(req, res) {
+        if (!listings) return res.status(404).json({ error: 'Not found' });
+        if (!(await requireAdmin(req, res, 'view_listings', { id: trunc(req.params.id, 40) }))) return;
+        const raw = listings.rawById(req.params.id);
+        if (!raw) return res.status(404).json({ ok: false, code: 'LISTING_NOT_FOUND' });
+        const ad = raw.ad || {};
+        const units = (ad.units || []).map((u) => ({
+            name: u.name || '', price: u.price || '', priceNum: u.priceNum || 0, guests: u.guests || '', rooms: u.rooms || '',
+            description: u.description || '', amenities: u.amenities || [], busy: u.busy || [],
+            photos: (u.photos || []).map(adminPhotoUrl).filter(Boolean)
+        }));
+        res.json({ ok: true, listing: {
+            id: raw.id, ownerId: raw.ownerId, ownerName: raw.ownerName, created: raw.created, updated: raw.updated,
+            expires: raw.expires, status: typeof listings.statusOf === 'function' ? listings.statusOf(raw) : (raw.status || ''), edited: raw.edited || 0, toppedAt: raw.toppedAt || 0,
+            verified: !!raw.isVerified, hidden: !!raw.hidden,
+            title: ad.title || '', price: ad.price || '', priceNum: ad.priceNum || 0, location: ad.location || '',
+            description: ad.description || '', type: ad.type || '', category: ad.category || '', since: ad.since || 0,
+            amenities: ad.amenities || [], terms: ad.terms || [], rules: ad.rules || [], busy: ad.busy || [],
+            coords: ad.coords || null, form: ad.form || null,
+            photos: (ad.photos || []).map(adminPhotoUrl).filter(Boolean), units
+        } });
+    }
+
+    async function adminRequestDetail(req, res) {
+        if (!requests) return res.status(404).json({ error: 'Not found' });
+        if (!(await requireAdmin(req, res, 'view_requests', { id: trunc(req.params.id, 40) }))) return;
+        const r = requests.data && requests.data.requests ? requests.data.requests[req.params.id] : null;
+        if (!r) return res.status(404).json({ ok: false, code: 'REQUEST_NOT_FOUND' });
+        const photos = (r.photos || []).map(adminMediaUrl).filter(Boolean);
+        res.json({ ok: true, request: { ...r, photos, photoCount: photos.length } });
+    }
+
+    async function adminServiceDetail(req, res) {
+        if (!services) return res.status(404).json({ error: 'Not found' });
+        if (!(await requireAdmin(req, res, 'view_services', { id: trunc(req.params.id, 40) }))) return;
+        const s = services.data && services.data.items ? services.data.items[req.params.id] : null;
+        if (!s) return res.status(404).json({ ok: false, code: 'SERVICE_NOT_FOUND' });
+        const photos = (s.photos || []).map(adminMediaUrl).filter(Boolean);
+        res.json({ ok: true, service: { ...s, photos, photoCount: photos.length } });
+    }
+
     function notFound(req, res) { res.status(404).json({ error: 'Not found' }); }
 
     function onError(err, req, res, next) { // eslint-disable-line no-unused-vars
@@ -2099,7 +2055,7 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, friendsMe, friendsRequest, friendsAccept, friendsDecline, friendRemove, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceRepublish, serviceDelete, requestRepublish, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, friendsMe, friendsRequest, friendsAccept, friendsDecline, friendRemove, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceRepublish, serviceDelete, requestRepublish, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, adminListingDetail, adminRequestDetail, adminServiceDetail, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
 function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, nsfw = null, weapons = null, limiters, io, push, pushStore, notifier, logger }) {
@@ -2145,13 +2101,16 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.get('/api/admin/users', h.adminUsers);
     app.post('/api/admin/ban', h.adminBan);
     app.get('/api/admin/listings', h.adminListings);
+    app.get('/api/admin/listings/:id', h.adminListingDetail);   // карточка целиком: фото и подробности
     app.delete('/api/admin/listings/:id', h.adminDeleteListing);
     app.get('/api/admin/reviews', h.adminReviews);
     app.delete('/api/admin/reviews/:id', h.adminReviewDelete);
     app.get('/api/admin/services', h.adminServices);
+    app.get('/api/admin/services/:id', h.adminServiceDetail);   // карточка целиком: фото и подробности
     app.delete('/api/admin/services/:id', h.adminServiceDelete);
     app.post('/api/admin/impersonate', h.adminImpersonate);
     app.get('/api/admin/requests', h.adminRequests);
+    app.get('/api/admin/requests/:id', h.adminRequestDetail);   // карточка целиком: фото и подробности
     app.delete('/api/admin/requests/:id', h.adminDeleteRequest);
     app.get('/api/admin/audit', h.adminAudit);
     app.get('/api/site', h.siteGet);
