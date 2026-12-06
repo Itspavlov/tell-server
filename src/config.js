@@ -112,6 +112,8 @@ function loadConfig(env = process.env) {
         moderationAll: String(env.MODERATION_ALL || '').toLowerCase() !== 'off',   // по умолчанию все карточки — на модерацию
         strictCard: String(env.STRICT_CARD || '0') === '1',                      // обязательные поля карточки
         nsfwModel: String(env.NSFW_MODEL || ''),
+        deepseekKey: String(env.DEEPSEEK_API_KEY || '').trim(),
+        supportEmail: String(env.SUPPORT_EMAIL || 'support@yugiyugi.ru').trim(),
         nsfwTimeoutMs: intEnv(env, 'NSFW_TIMEOUT_MS', 20000, 1000, 60000),
 
         rates: Object.freeze({
@@ -123,6 +125,7 @@ function loadConfig(env = process.env) {
             joinPerSocket: { windowMs: 10_000, max: 20 },
             connectPerIp: { windowMs: 60_000, max: 60 },
             httpPerIp: { windowMs: 60_000, max: 120 },
+            support: { windowMs: 60_000, max: 12 },          // чат поддержки: 12 вопросов в минуту
             historyPerIp: { windowMs: 60_000, max: 60 },
             adminPerIp: { windowMs: 60_000, max: 120 },
             adminFail: { windowMs: 900_000, max: 10 },

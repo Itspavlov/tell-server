@@ -40,6 +40,7 @@ const { ReportStore } = require('./src/reports');
 const { VerifyStore } = require('./src/verify');
 const { PhotoStore } = require('./src/photos');
 const { createTelegram } = require('./src/telegram');
+const { createSupport } = require('./src/support');
 const { createMailer } = require('./src/mailer');
 
 async function start(env = process.env, logger = console) {
@@ -116,6 +117,8 @@ async function start(env = process.env, logger = console) {
     const geocoder = new Geocoder({ apiKey: cfg.yandexGeocoderKey, referer: cfg.yandexGeocoderReferer || ((cfg.allowedOrigins || [])[0] ? cfg.allowedOrigins[0] + '/' : ''), logger });
     const telegram = createTelegram({ token: process.env.TG_BOT_TOKEN || '', chatId: process.env.TG_CHAT_ID || '', secret: process.env.TG_WEBHOOK_SECRET || '', siteUrl: process.env.SITE_URL || 'https://yugiyugi.ru', logger });
     logger.info(`Telegram для жалоб: ${telegram.enabled() ? 'включён' : 'выключен (нет TG_BOT_TOKEN, TG_CHAT_ID, TG_WEBHOOK_SECRET)'}`);
+    const support = createSupport({ key: cfg.deepseekKey, email: cfg.supportEmail, logger });
+    logger.info('Поддержка (чат DeepSeek): ' + (support.enabled() ? 'включена' : 'выключена (нет DEEPSEEK_API_KEY)') + ' · почта ' + support.email());
     const mailer = createMailer(cfg.mail, { logger });
     logger.info(`Почта (коды восстановления): ${mailer.enabled ? 'включена' : 'выключена (нет SMTP_HOST/SMTP_USER/SMTP_PASS)'}`);
 
@@ -154,7 +157,7 @@ async function start(env = process.env, logger = console) {
     const weapons = createWeaponChecker({ cfg, logger });
     // Прогрев: модель локальная (models/nsfw или /opt/tell/models), сеть не нужна
     if (process.env.NSFW_WARMUP !== '0') nsfw.warmup().then(s => logger.info?.('nsfw: готовность ' + s)).catch(() => {});
-    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits: limitsApi, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, nsfw, weapons, limiters, io, push, pushStore, notifier, logger });
+    const app = createApp({ express, cors, cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits: limitsApi, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, nsfw, weapons, support, limiters, io, push, pushStore, notifier, logger });
     server.on('request', app);
 
     const sweeper = setInterval(() => Object.values(limiters).forEach(l => l.sweep()), 60_000);

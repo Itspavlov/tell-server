@@ -58,6 +58,7 @@ function createLimiters(rates, now) {
         joinSocket: make(rates.joinPerSocket),
         connect: make(rates.connectPerIp),
         http: make(rates.httpPerIp),
+        support: make(rates.support || { windowMs: 60_000, max: 12 }),
         history: make(rates.historyPerIp),
         admin: make(rates.adminPerIp),
         adminFail: make(rates.adminFail),

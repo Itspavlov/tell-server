@@ -13,7 +13,7 @@ const { cleanFilter, matches: matchesFilter } = require('./searches');
 const { findDupe } = require('./dupes');
 const { MAX_CARDS } = require('./limits');
 
-function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, nsfw = null, weapons = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
+function createHandlers({ cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, nsfw = null, weapons = null, support = null, limiters, io, push = null, pushStore = null, notifier = null, logger = console }) {
     const ipOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
 
     function limited(res, r) {
@@ -54,8 +54,20 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
             moderationAll: !!(cfg && cfg.moderationAll === true),   // все новые карточки — на ручную модерацию?
             nsfw: nsfw ? nsfw.status() : 'off', nsfwCheck: check,
             weapons: weapons ? weapons.status() : 'off', weaponsCheck: wcheck,
-            telegram: telegram && telegram.enabled() && typeof telegram.stats === 'function' ? telegram.stats() : 'off'   // очередь отправки боту
+            telegram: telegram && telegram.enabled() && typeof telegram.stats === 'function' ? telegram.stats() : 'off',   // очередь отправки боту
+            support: support && support.enabled() ? 'ok' : 'off'   // чат поддержки (DeepSeek)
         });
+    }
+
+    // Чат поддержки (DeepSeek). Ключ — в env DEEPSEEK_API_KEY; без ключа подсказываем почту.
+    async function supportChat(req, res) {
+        const rl = limiters && limiters.support ? limiters.support.hit(ipOf(req)) : { ok: true };
+        if (!rl.ok) return limited(res, rl);
+        const mail = (cfg && cfg.supportEmail) || '';
+        if (!support) return res.json({ ok: false, code: 'OFF', message: 'Поддержка недоступна — напишите на ' + mail, email: mail });
+        const b = req.body && typeof req.body === 'object' ? req.body : {};
+        const r = await support.chat(b.messages);
+        res.json({ ...r, email: r.email || mail });
     }
 
     function readyz(req, res) {
@@ -2055,15 +2067,15 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         res.sendFile(m.path, { cacheControl: false, headers: { 'Content-Type': m.mime } }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
     }
 
-    return { siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, friendsMe, friendsRequest, friendsAccept, friendsDecline, friendRemove, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceRepublish, serviceDelete, requestRepublish, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, adminListingDetail, adminRequestDetail, adminServiceDetail, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
+    return { supportChat, siteGet, siteHeroPhoto, adminSiteGet, adminSiteSave, afishaList, afishaGet, adminAfishaList, adminAfishaGet, adminAfishaSave, adminAfishaDelete, authOptions, recoveryInfo, recoveryCodeNew, emailStart, emailConfirm, emailRemove, resetStart, resetConfirm, accountDelete, passwordChange, reportCreate, tgHook, blocksList, blockSet, adminContentReports, adminContentReportClose, friendsMe, friendsRequest, friendsAccept, friendsDecline, friendRemove, mediaUpload, mediaGet, security, generalLimit, root, healthz, readyz, photoGet, history, clearRoom, exportAll, register, login, logout, rename, me, avatarsByNames, setAvatar, verifyRequest, verifyStatus, verifySubmit, adminVerifyPhoto, adminVerify, adminVerifyRequests, adminOverview, adminMessages, adminDeleteMessage, adminPurgeUser, adminUsers, adminBan, adminVerifyReject, adminListings, adminDeleteListing, adminRequests, adminDeleteRequest, adminImpersonate, supportGuard, adminReports, adminReportClose, adminReviews, adminReviewDelete, servicesList, serviceGet, serviceSave, serviceRepublish, serviceDelete, requestRepublish, listingsMine, listingRepublish, listingBusy, listingConfirm, listingAuto, adminServices, adminServiceDelete, adminListingDetail, adminRequestDetail, adminServiceDetail, userProfile, myStats, searchesList, searchAdd, searchRemove, reviewsList, reviewSave, reviewDelete, reviewReply, adminAudit, geocodeGet, geocodeReverseGet, weatherGet, adminWeatherGet, adminWeatherSet, adminWeatherRefresh, panel, pushKey, pushSubscribe, pushUnsubscribe, listingsList, listingsMap, listingGet, listingSave, listingDelete, requestsList, requestCreate, requestEdit, requestStatus, requestDelete, requestNotify, favList, favSet, inboxList, inboxRead, inboxPrefs, requestMatches, requestsMatching, requestOffer, requestOffers, requestOfferReject, notFound, onError };
 }
 
-function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, nsfw = null, weapons = null, limiters, io, push, pushStore, notifier, logger }) {
+function createApp({ express, cors, cfg, store, admin, accounts, listings, requests = null, inbox = null, favorites = null, reviews = null, services = null, afisha = null, site = null, stats = null, searches = null, media = null, dms = null, weather = null, invites = null, limits = null, friends = null, groups = null, adReacts = null, reports = null, mailer = null, geocoder = null, telegram = null, verify = null, photos = null, nsfw = null, weapons = null, support = null, limiters, io, push, pushStore, notifier, logger }) {
     const app = express();
     if (cfg.trustProxy) app.set('trust proxy', 1);
     app.disable('x-powered-by');
 
-    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, nsfw, weapons, limiters, io, push, pushStore, notifier, logger });
+    const h = createHandlers({ cfg, store, admin, accounts, listings, requests, inbox, favorites, reviews, services, afisha, site, stats, searches, media, dms, weather, invites, limits, friends, groups, adReacts, reports, mailer, geocoder, telegram, verify, photos, nsfw, weapons, support, limiters, io, push, pushStore, notifier, logger });
     app.use(cors({
         origin: (origin, cb) => cb(null, !origin || isOriginAllowed(origin, cfg)),
         methods: ['GET', 'POST', 'DELETE'],
@@ -2129,6 +2141,7 @@ function createApp({ express, cors, cfg, store, admin, accounts, listings, reque
     app.get('/api/verify', h.verifyStatus);
     app.post('/api/verify', express.json({ limit: '700kb' }), h.verifySubmit);
     app.use('/api/auth', express.json({ limit: '2kb' }));
+    app.post('/api/support/chat', express.json({ limit: '48kb' }), h.supportChat);   // чат поддержки (DeepSeek)
     app.post('/api/auth/register', h.register);
     app.post('/api/auth/login', h.login);
     app.post('/api/auth/logout', h.logout);
