@@ -181,3 +181,15 @@ test('личные сообщения: ответ на сообщение и р�
     assert.equal((await call(a.sock, 'dm-react', 'x')).code, 'BAD_PAYLOAD');
     await env.store.close();
 });
+
+test('диалог: у непроверенного собеседника в списке есть флаг «не проверен»', async () => {
+    const env = await setup();
+    const { a, b } = await pair(env);
+    let list = await call(a.sock, 'dm-list');
+    assert.equal(list.convs[0].peerUnverified, true);
+    await env.accounts.setVerified(require('../src/accounts').nameKey('Борис'), true);
+    list = await call(a.sock, 'dm-list');
+    assert.equal(list.convs[0].peerUnverified, false);
+    list = await call(b.sock, 'dm-list');
+    assert.equal(list.convs[0].peerUnverified, true);
+});

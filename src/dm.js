@@ -70,7 +70,9 @@ class DmStore {
             peerRead: (otherId && c.reads && c.reads[otherId]) || 0,
             blockedByMe: this._blocked(user.id, otherId),
             // разговор о жилье с хозяином, которого мы не проверили: в чате покажем предупреждение
-            hostUnverified: !!(iAmGuest && /^l_/.test(c.adId || '') && (() => { const o = this.accounts.findByKey(c.ownerKey); return o && !o.verified; })())
+            hostUnverified: !!(iAmGuest && /^l_/.test(c.adId || '') && (() => { const o = this.accounts.findByKey(c.ownerKey); return o && !o.verified; })()),
+            // собеседник вообще без проверки: предупреждаем в любом диалоге
+            peerUnverified: (() => { const o = otherId ? this.accounts.byId(otherId) : null; return !!(o && !o.verified); })()
         };
     }
 
