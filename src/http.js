@@ -1167,11 +1167,12 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (req.body && req.body.phone) await rememberPhone(user, req.body.phone);
         // Непроверенный автор: любая карточка ждёт модератора, кроме «ищу» (ищу жильё, работу, поездку: это люди, а не объявления)
         const rsec = sectionOf(body.section);
-        const held = r.request.kind !== 'seek' ? await holdForReview('request', r.request.id, user, { title: r.request.title || r.request.text, price: r.request.budget ? r.request.budget + ' ₽' : '', text: r.request.text, section: rsec, offer: r.request.kind === 'offer' }, { force: moderationAll() || rv.verdict !== 'ok' || !isVerified(user, rsec), aiOk: rv.verdict === 'ok', aiPending: rv.verdict === 'pending' }) : false;
+        const wasHeldReq = !r.created && reports && typeof reports.isHeld === 'function' && reports.isHeld('request', r.request.id);
+        const heldReq = wasHeldReq || (r.request.kind !== 'seek' ? await holdForReview('request', r.request.id, user, { title: r.request.title || r.request.text, price: r.request.budget ? r.request.budget + ' ₽' : '', text: r.request.text, section: rsec, offer: r.request.kind === 'offer' }, { force: moderationAll() || rv.verdict !== 'ok' || !isVerified(user, rsec), aiOk: rv.verdict === 'ok', aiPending: rv.verdict === 'pending' }) : false);
         io.emit('request-changed', { id: r.request.id });
         const found = listings ? requests.countMatches(requests.data.requests[r.request.id], listings) : 0;
         const alike = listings ? requests.countSimilar(requests.data.requests[r.request.id], listings) : 0;
-        res.json({ ok: true, request: r.request, matches: found, similar: alike, ...(held ? { held: true, message: HOLD_MSG } : {}) });
+        res.json({ ok: true, request: r.request, matches: found, similar: alike, ...(heldReq ? { held: true, message: HOLD_MSG } : {}) });
     }
 
     function requestMatches(req, res) {
@@ -1484,7 +1485,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (limits && r.created) { await limits.markPublished(user.id); }
         if (req.body && req.body.profile && req.body.profile.phone) await rememberPhone(user, req.body.profile.phone);
         // первая карточка нового автора ждёт одобрения модератора (в Telegram)
-        const held = r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }, { force: moderationAll() || pv.verdict !== 'ok' || !isVerified(user, 'housing'), aiOk: pv.verdict === 'ok', aiPending: pv.verdict === 'pending' }) : false;
+        const wasHeldListing = !r.created && reports && typeof reports.isHeld === 'function' && reports.isHeld('listing', r.listing.id);
+        const held = wasHeldListing || (r.created ? await holdForReview('listing', r.listing.id, user, { title: r.listing.title, price: r.listing.price, text: r.listing.description }, { force: moderationAll() || pv.verdict !== 'ok' || !isVerified(user, 'housing'), aiOk: pv.verdict === 'ok', aiPending: pv.verdict === 'pending' }) : false);
         io.emit('listing-changed', { id: r.listing.id });
         res.json({ ok: true, listing: held ? { ...r.listing, pending: true } : r.listing, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
         // подписчикам на поиск: только о новых объявлениях
@@ -1781,7 +1783,8 @@ function createHandlers({ cfg, store, admin, accounts, listings, requests = null
         if (!r.ok) return serviceFail(res, r);
         if (limits && r.created) { await limits.markPublished(user.id); }
         if (b && b.phone) await rememberPhone(user, b.phone);
-        const held = r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }, { force: moderationAll() || sv2.verdict !== 'ok' || !isVerified(user, 'services'), aiOk: sv2.verdict === 'ok', aiPending: sv2.verdict === 'pending' }) : false;
+        const wasHeldSvc = !r.created && reports && typeof reports.isHeld === 'function' && reports.isHeld('service', r.service.id);
+        const held = wasHeldSvc || (r.created ? await holdForReview('service', r.service.id, user, { title: r.service.title, price: r.service.price ? r.service.price + ' ₽' : '', text: r.service.text }, { force: moderationAll() || sv2.verdict !== 'ok' || !isVerified(user, 'services'), aiOk: sv2.verdict === 'ok', aiPending: sv2.verdict === 'pending' }) : false);
         res.json({ ok: true, service: r.service, created: r.created, variantOf: verdict.variantOf || null, ...(held ? { held: true, message: HOLD_MSG } : {}) });
     }
 
