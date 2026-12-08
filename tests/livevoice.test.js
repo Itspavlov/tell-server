@@ -72,6 +72,7 @@ test('голосовой ввод: частичные фразы доходят 
     assert.equal(msg.via, 'voice', 'пометка «голосом» есть');
     assert.ok(env.io.emitted.some((e) => e.ev === 'dm-message' && e.payload.text.includes('свободные даты')), 'собеседник получил сообщение');
 
+    // много частичных фраз: сервер не должен считать их «неизвестными событиями» и рвать связь\n    for (let i = 0; i < 12; i++) a.sock.fire('lt-part', { convId, text: 'часть ' + i }, () => {});\n    assert.equal(a.sock.disconnected, false, 'сервер не отключает за события голосового чата');
     r = await call(a.sock, 'lt-stop', { convId });
     assert.equal(r.ok, true);
     assert.ok(env.io.emitted.some((e) => e.ev === 'lt-stop' && e.payload.convId === convId), 'собеседник видит завершение');

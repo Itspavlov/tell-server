@@ -25,7 +25,8 @@ const KNOWN_EVENTS = new Set([
     'join-room', 'leave-room', 'send-message', 'react',
     'dm-open', 'dm-list', 'dm-history', 'dm-send', 'dm-react', 'dm-delete', 'dm-read', 'dm-block', 'dm-report',
     'group-create', 'group-photo', 'group-list', 'group-open', 'group-send', 'group-react',
-    'group-invite', 'group-join', 'group-leave', 'ad-reactions', 'ad-react'
+    'group-invite', 'group-join', 'group-leave', 'ad-reactions', 'ad-react',
+    'lt-start', 'lt-part', 'lt-final', 'lt-stop'
 ]);
 
 function newMessageId() {
