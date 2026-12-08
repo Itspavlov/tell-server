@@ -296,7 +296,7 @@ function createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, li
         socket.on('lt-part', (data, ack) => {
             if (!needAuth(ack)) return;
             const st = ltSessions.get(socket.id);
-            if (!st || !data || String(data.convId) !== st.convId) return reply(ack, fail('NOT_STARTED'));
+            if (!st || !data || String(data.convId) !== st.convId) return;   // частичную фразу молча пропускаем: клиент её не ждёт
             const text = String(data.text || '').slice(0, 400);
             const t = now();
             if (t - st.lastPart < 150) return reply(ack, { ok: true, throttled: true });   // не чаще ~6 раз в секунду

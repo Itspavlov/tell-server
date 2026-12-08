@@ -85,8 +85,7 @@ test('голосовой ввод: не друзьям недоступен', as
     assert.equal(r.ok, false);
     assert.equal(r.code, 'FRIENDS_ONLY');
     // и частичные фразы без старта не проходят
-    const p = await call(a.sock, 'lt-part', { convId, text: 'привет' });
-    assert.equal(p.ok, false);
-    assert.equal(p.code, 'NOT_STARTED');
-    await env.store.close();
+    // частичная фраза без старта молча игнорируется
+    a.sock.fire('lt-part', { convId, text: 'привет' }, () => {});
+    assert.equal(env.io.emitted.some((e) => e.ev === 'lt-part'), false, 'собеседник ничего не получил');
 });
