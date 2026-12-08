@@ -26,7 +26,8 @@ const KNOWN_EVENTS = new Set([
     'dm-open', 'dm-list', 'dm-history', 'dm-send', 'dm-react', 'dm-delete', 'dm-read', 'dm-block', 'dm-report',
     'group-create', 'group-photo', 'group-list', 'group-open', 'group-send', 'group-react',
     'group-invite', 'group-join', 'group-leave', 'ad-reactions', 'ad-react',
-    'lt-start', 'lt-part', 'lt-final', 'lt-stop'
+    'lt-invite', 'lt-accept', 'lt-decline', 'lt-cancel', 'lt-part', 'lt-stop',
+    'lt-start', 'lt-final'   // старые события: принимаем молча, чтобы закэшированные клиенты не рвались
 ]);
 
 function newMessageId() {
@@ -36,6 +37,11 @@ function newMessageId() {
 function createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, limiters, notifier = null, logger = console, now = Date.now, newId = newMessageId }) {
     const ping = (ids, payload) => { if (notifier) notifier.notify(ids, payload); };
     const conns = new Map(); // ip -> число соединений
+    // онлайн-диалог (речь в текст): состояние общее для всех соединений пользователя, а не для одного сокета
+    const ltInvites = new Map();    // convId -> { convId, fromId, toId, time }
+    const ltSessions = new Map();   // userId -> { convId, peerId }
+    const ltRate = new Map();       // userId -> время последней части фразы
+    const ltInvRate = new Map();    // userId -> время последнего приглашения
 
     function allowRequest(req, cb) {
         const origin = req.headers && req.headers.origin;
@@ -276,55 +282,87 @@ function createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, li
             catch (e) { logger.error?.(`${name}: ${e && e.message}`); reply(ack, fail('SERVER_ERROR')); }
         };
 
-        // ---------- голосовой ввод: речь распознаёт устройство, собеседнику идёт текст ----------
-        // Только друзьям. Частичные фразы не сохраняются; готовая фраза уходит в переписку с пометкой «голосом».
-        const ltSessions = new Map();   // socket.id -> { convId, peerId, lastPart, lastAt }
-        socket.on('lt-start', safe('lt-start', async (data, ack) => {
+        // ---------- онлайн-диалог (только друзьям): речь превращается в текст у обоих, в переписку не пишется ----------
+        // 1) приглашение → собеседник подтверждает; 2) у обоих открывается окно; 3) текст идёт потоком; 4) «думает» — на клиенте.
+        // состояние (ltInvites/ltSessions/ltRate/ltInvRate) живёт в createSocketLayer: у человека может быть несколько устройств
+
+        // проверка: диалог существует, собеседник — друг, блокировок нет
+        const ltCheck = (user, convId) => {
+            if (!dms || !user || typeof convId !== 'string') return { code: 'BAD_REQUEST' };
+            const c = dms._get(user, convId);
+            if (!c) return { code: 'NO_CONVERSATION' };
+            const peerId = dms._otherId(user, c);
+            if (!peerId) return { code: 'NO_CONVERSATION' };
+            if (!dms.friends || !dms.friends.areFriends(user.id, peerId)) return { code: 'FRIENDS_ONLY' };
+            if (dms._blocked(user.id, peerId) || dms._blocked(peerId, user.id)) return { code: 'BLOCKED' };
+            return { peerId };
+        };
+        const ltMessage = (code) => (code === 'FRIENDS_ONLY' ? 'Онлайн-диалог доступен только друзьям' : 'Не удалось открыть онлайн-диалог');
+
+        socket.on('lt-invite', safe('lt-invite', async (data, ack) => {
             if (!needAuth(ack)) return;
-            if (!data || typeof data !== 'object' || typeof data.convId !== 'string') return reply(ack, fail('BAD_PAYLOAD'));
-            const c = dms._get(account, data.convId);
-            if (!c) return reply(ack, fail('NO_CONVERSATION'));
-            const peerId = dms._otherId(account, c);
-            if (!peerId || !dms.friends || !dms.friends.areFriends(account.id, peerId)) {
-                return reply(ack, { ok: false, code: 'FRIENDS_ONLY', message: 'Голосовой чат доступен только друзьям' });
-            }
-            if (dms._blocked(account.id, peerId) || dms._blocked(peerId, account.id)) return reply(ack, fail('BLOCKED'));
-            ltSessions.set(socket.id, { convId: data.convId, peerId, lastPart: 0, lastAt: now() });
-            io.to('user:' + peerId).emit('lt-start', { convId: data.convId, userId: account.id, name: account.name });
+            if (!data || typeof data.convId !== 'string') return reply(ack, fail('BAD_PAYLOAD'));
+            const r = ltCheck(account, data.convId);
+            if (r.code) return reply(ack, { ok: false, code: r.code, message: ltMessage(r.code) });
+            if (ltSessions.has(account.id)) return reply(ack, { ok: false, code: 'ALREADY_LIVE', message: 'Онлайн-диалог уже открыт' });
+            const t = now();
+            if (t - (ltInvRate.get(account.id) || 0) < 3000) return reply(ack, { ok: false, code: 'RATE_LIMITED', message: 'Подождите пару секунд' });
+            ltInvRate.set(account.id, t);
+            ltInvites.set(data.convId, { convId: data.convId, fromId: account.id, toId: r.peerId, time: t });
+            io.to('user:' + r.peerId).emit('lt-invite', { convId: data.convId, userId: account.id, name: account.name });
+            ping([r.peerId], { kind: 'dm', title: account.name, body: 'Онлайн-диалог', open: 'dm:' + data.convId, tag: 'dm:' + data.convId });
             reply(ack, { ok: true });
         }));
 
+        socket.on('lt-accept', safe('lt-accept', async (data, ack) => {
+            if (!needAuth(ack)) return;
+            const inv = data && ltInvites.get(String(data.convId));
+            if (!inv || inv.toId !== account.id) return reply(ack, { ok: false, code: 'NO_INVITE', message: 'Приглашение не найдено' });
+            ltInvites.delete(inv.convId);
+            ltSessions.set(inv.fromId, { convId: inv.convId, peerId: inv.toId });
+            ltSessions.set(inv.toId, { convId: inv.convId, peerId: inv.fromId });
+            io.to('user:' + inv.fromId).emit('lt-accept', { convId: inv.convId, userId: account.id, name: account.name });
+            reply(ack, { ok: true, convId: inv.convId });
+        }));
+
+        socket.on('lt-decline', (data, ack) => {
+            const inv = data && ltInvites.get(String(data.convId));
+            if (inv && account && inv.toId === account.id) {
+                ltInvites.delete(inv.convId);
+                io.to('user:' + inv.fromId).emit('lt-decline', { convId: inv.convId });
+            }
+            reply(ack, { ok: true });
+        });
+
+        socket.on('lt-cancel', (data, ack) => {
+            const inv = data && ltInvites.get(String(data.convId));
+            if (inv && account && inv.fromId === account.id) {
+                ltInvites.delete(inv.convId);
+                io.to('user:' + inv.toId).emit('lt-decline', { convId: inv.convId });
+            }
+            reply(ack, { ok: true });
+        });
+
         socket.on('lt-part', (data, ack) => {
             if (!needAuth(ack)) return;
-            const st = ltSessions.get(socket.id);
-            if (!st || !data || String(data.convId) !== st.convId) return;   // частичную фразу молча пропускаем: клиент её не ждёт
-            const text = String(data.text || '').slice(0, 400);
+            const st = account && ltSessions.get(account.id);
+            if (!st || !data || String(data.convId) !== st.convId) return;   // поток без сессии молча пропускаем: клиент не ждёт ответа
+            const text = String(data.text || '').slice(0, 500);
             const t = now();
-            if (t - st.lastPart < 150) return reply(ack, { ok: true, throttled: true });   // не чаще ~6 раз в секунду
-            st.lastPart = t; st.lastAt = t;
+            if (t - (ltRate.get(account.id) || 0) < 120) return;             // не чаще ~8 раз в секунду
+            ltRate.set(account.id, t);
             io.to('user:' + st.peerId).emit('lt-part', { convId: st.convId, userId: account.id, name: account.name, text });
             reply(ack, { ok: true });
         });
 
-        socket.on('lt-final', safe('lt-final', async (data, ack) => {
-            if (!needAuth(ack)) return;
-            const st = ltSessions.get(socket.id);
-            if (!st || !data || String(data.convId) !== st.convId) return reply(ack, fail('NOT_STARTED'));
-            const text = String(data.text || '').trim().slice(0, 1000);
-            if (!text) return reply(ack, { ok: true, empty: true });
-            st.lastAt = now();
-            const res = await dms.send(account, st.convId, text, null, null, null, null, null, 'voice');
-            if (!res.ok) return reply(ack, res);
-            for (const id of new Set(res.recipients)) io.to('user:' + id).emit('dm-message', res.message);
-            ping(res.recipients.filter(id => id !== account.id), { kind: 'dm', title: account.name, body: text, open: 'dm:' + st.convId, tag: 'dm:' + st.convId });
-            reply(ack, { ok: true, id: res.message.id, time: res.message.time });
-        }));
-
         socket.on('lt-stop', (data, ack) => {
-            const st = ltSessions.get(socket.id);
+            const st = account && ltSessions.get(account.id);
             if (st) {
-                ltSessions.delete(socket.id);
-                io.to('user:' + st.peerId).emit('lt-stop', { convId: st.convId, userId: account && account.id });
+                ltSessions.delete(account.id);
+                ltRate.delete(account.id);
+                const peerSt = ltSessions.get(st.peerId);
+                if (peerSt && peerSt.convId === st.convId) ltSessions.delete(st.peerId);
+                io.to('user:' + st.peerId).emit('lt-stop', { convId: st.convId, userId: account.id });
             }
             reply(ack, { ok: true });
         });
@@ -492,9 +530,16 @@ function createSocketLayer({ io, cfg, store, accounts, dms, groups, adReacts, li
         socket.on('disconnect', () => {
             if (account && notifier) notifier.disconnected(account.id);
             if (account && accounts && accounts.touch) accounts.touch(account.id, true);
-            // голосовой ввод: закрываем сессию и сообщаем собеседнику
-            const lts = ltSessions.get(socket.id);
-            if (lts) { ltSessions.delete(socket.id); try { io.to('user:' + lts.peerId).emit('lt-stop', { convId: lts.convId }); } catch (e) {} }
+            // онлайн-диалог: закрываем сессию и сообщаем собеседнику
+            const lts = account && ltSessions.get(account.id);
+            if (lts) {
+                ltSessions.delete(account.id);
+                ltRate.delete(account.id);
+                const peerSt = ltSessions.get(lts.peerId);
+                if (peerSt && peerSt.convId === lts.convId) ltSessions.delete(lts.peerId);
+                try { io.to('user:' + lts.peerId).emit('lt-stop', { convId: lts.convId }); } catch (e) {}
+            }
+            if (account) for (const [cid, inv] of ltInvites) if (inv.fromId === account.id || inv.toId === account.id) ltInvites.delete(cid);
             const n = (conns.get(ip) || 1) - 1;
             if (n <= 0) conns.delete(ip); else conns.set(ip, n);
             limiters.msgSocket.delete(socket.id);
