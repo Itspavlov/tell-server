@@ -15,36 +15,27 @@ echo "=== $(date -Is) ${1:-${SSH_ORIGINAL_COMMAND:-}}"
 cmd=${1:-${SSH_ORIGINAL_COMMAND:-}}
 fail() { echo "ОШИБКА: $*"; exit 1; }
 
-# Cloudflare: доверяем его адресам и берём реальный IP посетителя из CF-Connecting-IP.
-# Без этого все клиенты приходят с адресов Cloudflare и лимиты считаются «на всех сразу».
-# Пока домен не за Cloudflare, файл просто лежит и ни на что не влияет.
-apply_cf_realip() {
-  local f=/etc/nginx/conf.d/00-cloudflare-realip.conf
-  mkdir -p /etc/nginx/conf.d
-  cat > "$f" <<'CF'
-# Диапазоны Cloudflare (https://www.cloudflare.com/ips/): только им верим в CF-Connecting-IP
-set_real_ip_from 173.245.48.0/20;
-set_real_ip_from 103.21.244.0/22;
-set_real_ip_from 103.22.200.0/22;
-set_real_ip_from 103.31.4.0/22;
-set_real_ip_from 141.101.64.0/18;
-set_real_ip_from 108.162.192.0/18;
-set_real_ip_from 190.93.240.0/20;
-set_real_ip_from 188.114.96.0/20;
-set_real_ip_from 197.234.240.0/22;
-set_real_ip_from 198.41.128.0/17;
-set_real_ip_from 162.158.0.0/15;
-set_real_ip_from 104.16.0.0/13;
-set_real_ip_from 172.64.0.0/13;
-set_real_ip_from 131.0.72.0/22;
-real_ip_header CF-Connecting-IP;
-real_ip_recursive on;
-CF
-  if nginx -t >/dev/null 2>&1; then
-    echo "cloudflare: реальные IP посетителей включены"
-  else
-    echo "cloudflare: конфиг не прошёл проверку — убираю"
+# Reverse-proxy: настоящий IP посетителя берём из X-Forwarded-For, который ставит прокси.
+# IP прокси задаётся на основном сервере в /etc/tell/proxy-ip (одна строка).
+apply_proxy_realip() {
+  rm -f /etc/nginx/conf.d/00-cloudflare-realip.conf   # путь Cloudflare не используем
+  local f=/etc/nginx/conf.d/00-proxy-realip.conf ipfile=/etc/tell/proxy-ip
+  if [ ! -s "$ipfile" ]; then
     rm -f "$f"
+    echo "proxy: $ipfile не задан — реальные IP пока не подставляем"
+    return 0
+  fi
+  local ip; ip=$(head -n1 "$ipfile" | tr -d '[:space:]')
+  cat > "$f" <<REALIP
+# Трафик идёт с reverse-proxy: доверяем его X-Forwarded-For
+set_real_ip_from $ip;
+real_ip_header X-Forwarded-For;
+REALIP
+  if nginx -t >/dev/null 2>&1; then
+    echo "proxy: реальные IP включены ($ip)"
+  else
+    rm -f "$f"
+    echo "proxy: real_ip не прошёл проверку — убираю"
   fi
 }
 
@@ -98,8 +89,15 @@ site() {
   [ -f "$new/index.html" ] && [ -f "$new/app.js" ] || { rm -rf "$new"; fail "в сборке нет index.html/app.js"; }
   chmod -R a+rX "$new"; echo "$sha" > "$new/version.txt"
   rm -rf "$prev"; mv "$SITE_ROOT" "$prev" && mv "$new" "$SITE_ROOT" || fail "подмена папки"
-  if curl -fsS -m 15 -o /dev/null https://yugiyugi.ru/ && curl -fsS -m 15 -H 'Cache-Control: no-cache' "https://yugiyugi.ru/version.txt?check=$sha" | grep -q "$sha"; then
+  # проверяем origin напрямую (не зависит от прокси), публичный адрес — бонусом
+  if curl -fsS -m 15 -o /dev/null --resolve "yugiyugi.ru:443:127.0.0.1" https://yugiyugi.ru/ \
+     && curl -fsS -m 15 -H 'Cache-Control: no-cache' --resolve "yugiyugi.ru:443:127.0.0.1" "https://yugiyugi.ru/version.txt?check=$sha" | grep -q "$sha"; then
     echo "OK сайт $sha"
+    if curl -fsS -m 15 -o /dev/null https://yugiyugi.ru/; then
+      echo "и через публичный адрес (прокси) доступен"
+    else
+      echo "ВНИМАНИЕ: публичный адрес не отвечает — проверьте прокси"
+    fi
     ensure_www || echo "www: ВНИМАНИЕ — не удалось настроить www"
   else
     echo "Сайт не отвечает — откат"; rm -rf "$SITE_ROOT.bad"; mv "$SITE_ROOT" "$SITE_ROOT.bad"; mv "$prev" "$SITE_ROOT"; exit 1
@@ -112,7 +110,7 @@ server() {
   local sha; sha=$(git rev-parse --short HEAD)
   # Диагностика и восстановление nginx: если HTTPS принимает соединение, но не отвечает,
   # reload не помогает — нужен полный перезапуск.
-  apply_cf_realip
+  apply_proxy_realip
   echo "nginx: состояние $(systemctl is-active nginx 2>/dev/null)"
   ss -ltnp 2>/dev/null | grep -E ':(80|443)\b' | head -6
   if nginx -t >/dev/null 2>&1; then
